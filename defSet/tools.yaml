@@ -64,8 +64,8 @@ biliComments: false # 是否开启哔哩哔哩评论图片渲染，默认关闭
 biliCommentCount: 5 # 哔哩哔哩评论展示数量，默认5条，数量越多性能越差，超过10会按每10条生成一张截图
 biliCommentChunkSize: 10 # 哔哩哔哩评论单张截图展示数量，默认10条；超过这个数量会拆成多张截图发送
 
-musicAggregateEnabled: true # 使用 music-plugin 的 music.txqq.pro 聚合接口作为音乐解析兜底
-musicAggregateSource: qq # 聚合接口首选音源，失败后自动尝试这里配置的音源和 QQ
+musicAggregateEnabled: true # 音乐解析兜底时使用内置的 music.txqq.pro 聚合接口
+musicAggregateSource: qq # 对应平台无音源时最后尝试的兜底音源，默认 QQ
 useLocalNeteaseAPI: false # 是否使用网易云解析自建API
 isSendVocal: true # 是否开启发送群语音
 neteaseCookie: '' # 网易云ck

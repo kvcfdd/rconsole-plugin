@@ -139,7 +139,7 @@ import {
 } from "../utils/douyin.js";
 import GeneralLinkAdapter from "../utils/general-link-adapter.js";
 import { getDS } from "../utils/mihoyo.js";
-import { getAudioTypeFromUrl, searchAggregateMusic } from "../utils/music-aggregator.js";
+import { getAudioTypeFromUrl, getNeteaseMusicById, searchAggregateMusic } from "../utils/music-aggregator.js";
 import {
     checkKugouQrLogin,
     buildKugouStatusCardData,
@@ -3812,7 +3812,7 @@ export class tools extends plugin {
             // 一般这个情况是VIP歌曲 (如果没有url或者是国内,公用接口暂时不可用，必须自建并且ck可用状态才能进行高质量解析)
             let tempAudioType = "";
             if (!isCkAlive || url == null) {
-                const tempResult = await this.musicTempApi(e, title, "网易云音乐", musicInfo);
+                const tempResult = await this.musicTempApi(e, title, "网易云音乐", musicInfo, id);
                 url = tempResult.url;
                 tempAudioType = tempResult.audioType;
             } else {
@@ -3846,7 +3846,7 @@ export class tools extends plugin {
                     singerName: cardDesc || "",
                     size: "",
                     musicType: [],
-                });
+                }, id);
                 if (!tempResult?.url) {
                     this.replyParseFailed(e, "网易云兜底解析失败");
                     return;
@@ -3915,60 +3915,115 @@ export class tools extends plugin {
             });
     }
 
-    // 临时接口
-    async musicTempApi(e, title, musicType, musicInfo = {}) {
-        // 优先尝试 music-plugin 的聚合接口
-        const aggregateSourceMap = {
+    /**
+     * 临时接口兜底：网易云优先按 songId 取流，其它平台按名称搜索，最后才用其它平台兜底
+     * @param e 消息事件
+     * @param title 搜索标题
+     * @param musicType 平台名
+     * @param musicInfo 卡片信息
+     * @param neteaseId 网易云歌曲 ID
+     */
+    async musicTempApi(e, title, musicType, musicInfo = {}, neteaseId = "") {
+        const samePlatformSource = {
             "网易云音乐": "netease",
             "QQ音乐": "qq",
             "酷狗音乐": "kugou",
-            "汽水音乐": "qq",
-            "Apple Music": "qq",
-            "Spotify": "qq",
-        };
+        }[musicType];
         const aggregateKeyword = musicInfo.songName
             ? `${musicInfo.songName} ${musicInfo.singerName || ""}`.trim()
             : title;
-        const aggregateSong = await searchAggregateMusic(aggregateKeyword, aggregateSourceMap[musicType] || "qq");
-        if (aggregateSong?.audio) {
-            const cardInfo = {
-                cover: aggregateSong.cover || musicInfo.cover || "def",
-                songName: aggregateSong.title || musicInfo.songName || title,
-                singerName: aggregateSong.artist || musicInfo.singerName || "",
-                size: "聚合音源",
-                musicType: [aggregateSong.sourceName || "音乐聚合"],
-            };
-            const data = await new NeteaseMusicInfo(e).getData(cardInfo);
-            const img = await puppeteer.screenshot("neteaseMusicInfo", data);
-            await e.reply(img);
-            return { url: aggregateSong.audio, audioType: getAudioTypeFromUrl(aggregateSong.audio) };
+
+        // 网易云解析阶段已有 songId，优先精确取流，避免搜到翻唱或同名歌曲
+        if (musicType === "网易云音乐" && neteaseId) {
+            const idSong = await getNeteaseMusicById(neteaseId);
+            const idResult = await this.sendAggregateMusic(e, idSong, musicInfo, title);
+            if (idResult) return idResult;
         }
 
-        let musicReqApi = NETEASE_TEMP_API;
-        if (musicType === "QQ音乐") {
-            musicReqApi = QQ_MUSIC_TEMP_API;
-        } else if (musicType === "汽水音乐") {
-            musicReqApi = QISHUI_MUSIC_TEMP_API;
+        // 没有 ID 或 ID 取流失败时，再按名称搜当前平台
+        if (samePlatformSource) {
+            const samePlatformSong = await searchAggregateMusic(aggregateKeyword, [samePlatformSource]);
+            const samePlatformResult = await this.sendAggregateMusic(e, samePlatformSong, musicInfo, title);
+            if (samePlatformResult) return samePlatformResult;
         }
+
+        // 平台自己的临时接口
+        let tempResult = { url: "", audioType: "" };
+        try {
+            tempResult = await this.musicPlatformTempApi(e, title, musicType, musicInfo);
+        } catch (err) {
+            logger.warn(`[R插件][${musicType}] 平台临时接口失败：${err.message}`);
+        }
+
+        // 当前平台没有可用音源时才兜底，兜底音源默认 QQ
+        const toolsConfig = config.getConfig("tools");
+        const fallbackSource = toolsConfig.musicAggregateSource || "qq";
+        if (toolsConfig.musicAggregateEnabled !== false && fallbackSource !== samePlatformSource) {
+            logger.info(`[R插件][${musicType}] 对应平台无可用音源，尝试兜底音源 ${fallbackSource}`);
+            const fallbackSong = await searchAggregateMusic(aggregateKeyword, [fallbackSource]);
+            const fallbackResult = await this.sendAggregateMusic(e, fallbackSong, musicInfo, title);
+            if (fallbackResult) return fallbackResult;
+        }
+        return tempResult;
+    }
+
+    /**
+     * 发送聚合音源卡片并返回下载信息
+     * @param e 消息事件
+     * @param song 聚合搜索结果
+     * @param musicInfo 卡片信息
+     * @param title 文件名兜底
+     * @returns {Promise<{url: string, audioType: string}|null>}
+     */
+    async sendAggregateMusic(e, song, musicInfo, title) {
+        if (!song?.audio) return null;
+        const cardInfo = {
+            cover: song.cover || musicInfo.cover || "def",
+            songName: song.title || musicInfo.songName || title,
+            singerName: song.artist || musicInfo.singerName || "",
+            size: "聚合音源",
+            musicType: [song.sourceName || "音乐聚合"],
+        };
+        const data = await new NeteaseMusicInfo(e).getData(cardInfo);
+        await e.reply(await puppeteer.screenshot("neteaseMusicInfo", data));
+        return { url: song.audio, audioType: getAudioTypeFromUrl(song.audio) };
+    }
+
+    /**
+     * 平台自带的临时接口
+     * @param e 消息事件
+     * @param title 搜索标题
+     * @param musicType 平台名
+     * @param musicInfo 卡片信息
+     * @returns {Promise<{url: string, audioType: string}>}
+     */
+    async musicPlatformTempApi(e, title, musicType, musicInfo) {
+        const tempApiMap = {
+            "网易云音乐": NETEASE_TEMP_API,
+            "QQ音乐": QQ_MUSIC_TEMP_API,
+            "汽水音乐": QISHUI_MUSIC_TEMP_API,
+        };
+        const musicReqApi = tempApiMap[musicType];
+        if (!musicReqApi) return { url: "", audioType: "" };
+
         // 临时接口，title经过变换后搜索到的音乐质量提升
         const vipMusicData = await http.get(musicReqApi.replace("{}", title.replace("-", " ")), {
             headers: {
                 "User-Agent": COMMON_USER_AGENT,
             },
         });
-        // const messageTitle = title + "\nR插件检测到当前为VIP音乐，正在转换...";
         // ??后的内容是适配`QQ_MUSIC_TEMP_API`、最后是汽水
         const url = vipMusicData.data?.music_url ?? vipMusicData.data?.data?.music_url ?? vipMusicData.data?.music;
-        const cover = vipMusicData.data?.cover ?? vipMusicData.data?.data?.cover ?? vipMusicData.data?.cover;
-        const name = vipMusicData.data?.title ?? vipMusicData.data?.data?.song_name ?? vipMusicData.data?.title;
-        const singer = vipMusicData.data?.singer ?? vipMusicData.data?.data?.song_singer ?? vipMusicData.data?.singer;
+        const cover = vipMusicData.data?.cover ?? vipMusicData.data?.data?.cover;
+        const name = vipMusicData.data?.title ?? vipMusicData.data?.data?.song_name;
+        const singer = vipMusicData.data?.singer ?? vipMusicData.data?.data?.song_singer;
         const id = vipMusicData.data?.id ?? vipMusicData.data?.data?.quality ?? vipMusicData.data?.pay;
+        // 没有音源时不发空卡片，交给后续兜底
+        if (!url) return { url: "", audioType: "" };
+
         if (musicType === "网易云音乐") {
             musicInfo.size = id;
-            musicInfo.musicType = musicInfo.musicType.slice(0, -1);
-            const data = await new NeteaseMusicInfo(e).getData(musicInfo);
-            let img = await puppeteer.screenshot("neteaseMusicInfo", data);
-            await e.reply(img);
+            musicInfo.musicType = (musicInfo.musicType || []).slice(0, -1);
         } else {
             musicInfo = {
                 'cover': cover,
@@ -3977,11 +4032,9 @@ export class tools extends plugin {
                 'size': id,
                 'musicType': ""
             };
-            const data = await new NeteaseMusicInfo(e).getData(musicInfo);
-            let img = await puppeteer.screenshot("neteaseMusicInfo", data);
-            await e.reply(img);
         }
-        // await e.reply([segment.image(cover), `${this.identifyPrefix}识别：${musicType}，${messageTitle}`]);
+        const data = await new NeteaseMusicInfo(e).getData(musicInfo);
+        await e.reply(await puppeteer.screenshot("neteaseMusicInfo", data));
         return { url, audioType: "" };
     }
 

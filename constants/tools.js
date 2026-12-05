@@ -321,6 +321,18 @@ export const QQ_MUSIC_TEMP_API = "https://www.hhlqilongzhu.cn/api/dg_QQmusicflac
 export const QISHUI_MUSIC_TEMP_API = "https://api.cenguigui.cn/api/qishui/?msg={}&limit=1&type=json&n=1";
 
 /**
+ * 多音源聚合接口，按音源搜索并返回直链
+ * @type {string}
+ */
+export const MUSIC_AGGREGATE_API = "https://music.txqq.pro/";
+
+/**
+ * GD 音乐台接口，作为网易云音源的备用搜索与取流来源
+ * @type {string}
+ */
+export const MUSIC_GD_API = "https://music-api.gdstudio.xyz/api.php";
+
+/**
  * 微视接口
  * @type {string}
  */
