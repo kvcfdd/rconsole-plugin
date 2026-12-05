@@ -6,7 +6,7 @@ export default class BiliInfoModel extends Base {
         this.model = 'bili-info'
     }
 
-    /** 生成版本信息图片 */
+    /** 生成 B 站信息图片 */
     async getData (biliInfoData) {
         return {
             ...this.screenData,

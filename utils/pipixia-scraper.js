@@ -1,4 +1,4 @@
-import axios from "axios";
+import http from "./http.js";
 
 /**
  * 皮皮虾原生爬虫 - 无水印视频解析
@@ -12,7 +12,7 @@ class PipixiaScraper {
             // 处理短链接重定向
             let finalUrl = url;
             if (url.includes('/s/')) {
-                const response = await axios.get(url, {
+                const response = await http.get(url, {
                     maxRedirects: 5,
                     headers: {
                         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
@@ -28,7 +28,7 @@ class PipixiaScraper {
             }
 
             // 获取页面HTML
-            const response = await axios.get(finalUrl, {
+            const response = await http.get(finalUrl, {
                 headers: {
                     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
                     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',

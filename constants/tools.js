@@ -139,12 +139,6 @@ export const BILI_ARTICLE_VIEW = "https://api.bilibili.com/x/article/view?id={}"
 export const MIYOUSHE_ARTICLE = "https://bbs-api.miyoushe.com/post/wapi/getPostFull?post_id={}";
 
 /**
- * 视频请求链接CDN
- * @type {string}
- */
-export const XHS_VIDEO = "http://sns-video-bd.xhscdn.com/";
-
-/**
  * dy API
  * @type {string}
  */
@@ -299,13 +293,6 @@ export const GENERAL_REQ_LINK_4 = {
 export const NETEASE_SONG_DOWNLOAD = "https://neteasecloudmusicapi.vercel.app";
 
 /**
- * 获取网易云歌曲详情
- * 致谢 NeteaseCloudMusicApi：https://gitlab.com/Binaryify/neteasecloudmusicapi
- * @type {string}
- */
-export const NETEASE_SONG_DETAIL = "https://neteasecloudmusicapi.vercel.app";
-
-/**
  * 国内网易云服务，如果有大佬可以有闲置的服务器可以到群里赞助
  * 致谢 NeteaseCloudMusicApi：https://gitlab.com/Binaryify/neteasecloudmusicapi
  * @type {string}
@@ -332,12 +319,6 @@ export const QQ_MUSIC_TEMP_API = "https://www.hhlqilongzhu.cn/api/dg_QQmusicflac
  * @type {string}
  */
 export const QISHUI_MUSIC_TEMP_API = "https://api.cenguigui.cn/api/qishui/?msg={}&limit=1&type=json&n=1";
-
-/**
- * 单条微博的接口
- * @type {string}
- */
-export const WEIBO_SINGLE_INFO = "https://m.weibo.cn/statuses/show?id={}";
 
 /**
  * 微视接口
@@ -422,26 +403,3 @@ export const YUANBAO_CHAT = "https://yuanbao.tencent.com/api/chat/";
 export const YUANBAO_CONVERSATION_CREATE = "https://yuanbao.tencent.com/api/user/agent/conversation/create";
 export const YUANBAO_CONVERSATION_CLEAR = "https://yuanbao.tencent.com/api/user/agent/conversation/v1/clear";
 export const YUANBAO_CONVERSATION_UPDATE_MODEL = "https://yuanbao.tencent.com/api/user/agent/conversation/updateModel";
-
-/**
- * TOOL_CALL 爬虫工具
- * 用于Kimi模型Tool-Calling的爬虫工具
- * 当Kimi模型判断需要从网页获取信息时，会调用此工具。
- */
-export const CRAWL_TOOL = {
-    type: "function",
-    function: {
-        name: "crawl",
-        description: "根据网站地址（URL）获取网页内容。",
-        parameters: {
-            type: "object",
-            required: ["url"],
-            properties: {
-                url: {
-                    type: "string",
-                    description: "需要获取内容的网站地址（URL），通常情况下从搜索结果中可以获取网站的地址。"
-                }
-            }
-        }
-    }
-};

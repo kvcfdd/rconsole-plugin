@@ -1,4 +1,4 @@
-import axios from "axios";
+import http from "./http.js";
 import {
     COMMON_USER_AGENT,
     douyinTypeMap,
@@ -97,7 +97,7 @@ async function fetchFirstResolvedDouyinAweme(canonicalUrls = [], ttwid = "") {
 
     for (const canonicalUrl of canonicalUrls) {
         try {
-            const shareResponse = await axios.get(canonicalUrl, {
+            const shareResponse = await http.get(canonicalUrl, {
                 headers: getDouyinHeaders(ttwid),
                 timeout: 15000,
             });
@@ -308,7 +308,7 @@ function parseContentSize(headers = {}) {
 
 async function probeDouyinVideoQuality(videoId, ratio) {
     const playUrl = DY_TOUTIAO_INFO.replace("1080p", ratio).replace("{}", videoId);
-    const response = await axios.get(playUrl, {
+    const response = await http.get(playUrl, {
         headers: {
             ...getDouyinHeaders(),
             Range: "bytes=0-1",
@@ -358,7 +358,7 @@ async function probeDouyinVideoQualities(videoId, preferCompressed = false) {
 }
 
 export async function registerAnonymousDouyinTtwid() {
-    const response = await axios.post(DY_TTWID_REGISTER, TTWID_REGISTER_PAYLOAD, {
+    const response = await http.post(DY_TTWID_REGISTER, TTWID_REGISTER_PAYLOAD, {
         headers: {
             ...getDouyinHeaders(),
             "Content-Type": "application/json",
@@ -500,7 +500,7 @@ export async function getDouyinCommandPatterns() {
     }
 
     try {
-        const resp = await axios.get(DY_SHARE_SETTINGS, {
+        const resp = await http.get(DY_SHARE_SETTINGS, {
             headers: {
                 "User-Agent": DOUYIN_PC_USER_AGENT,
             },
@@ -586,7 +586,7 @@ export async function parseDouyinCarrier(codeInfo = "") {
 
     for (const carrierType of DOUYIN_CARRIER_TYPES) {
         try {
-            const resp = await axios.get(DY_CARRIER_PARSE, {
+            const resp = await http.get(DY_CARRIER_PARSE, {
                 params: {
                     aid: 1128,
                     carrier_type: carrierType,
@@ -682,7 +682,7 @@ export async function fetchDouyinAppDetail(awemeId, douyinCookie = "") {
 
     try {
         const url = DY_APP_DETAIL.replace("{}", encodeURIComponent(String(awemeId)));
-        const resp = await axios.get(url, {
+        const resp = await http.get(url, {
             headers: {
                 "User-Agent": DOUYIN_APP_USER_AGENT,
                 Cookie: douyinCookie,
@@ -1286,7 +1286,7 @@ export async function fetchDouyinArticleOpenJson(itemId) {
 
     try {
         const url = DY_WEB_OPEN_DETAIL.replace("{}", encodeURIComponent(String(itemId)));
-        const resp = await axios.get(url, {
+        const resp = await http.get(url, {
             headers: {
                 "User-Agent": DOUYIN_PC_USER_AGENT,
                 Origin: "https://open.douyin.com",
@@ -1317,7 +1317,7 @@ export async function fetchDouyinArticleSsr(itemId, douyinCookie = "") {
 
     logger.info?.(`[R插件][抖音长图文] JSON 通道未命中，回退 PC SSR 通道 itemId=${itemId}`);
     const pageUrl = DY_WEB_NOTE_PAGE.replace("{}", encodeURIComponent(String(itemId)));
-    const resp = await axios.get(pageUrl, {
+    const resp = await http.get(pageUrl, {
         headers: {
             "User-Agent": DOUYIN_PC_USER_AGENT,
             Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",

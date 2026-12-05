@@ -1,17 +1,6 @@
 import { promises as fs } from "fs";
 import path from "path";
 
-// 常量提取
-const mimeTypes = {
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.png': 'image/png',
-    '.gif': 'image/gif',
-    '.pdf': 'application/pdf',
-    '.txt': 'text/plain',
-    // 添加其他文件类型和MIME类型的映射
-};
-
 /**
  * 通用错误处理函数
  * @param err
@@ -101,18 +90,18 @@ export async function deleteFolderRecursive(folderPath, depth = 0) {
 
                 if (depth >= 1 && !isTgFolder) {
                     await fs.rmdir(curPath);
-                    logger.info(`[R插件][清理垃圾] 删除文件夹: ${curPath}`);
+                    logger.info(`[R插件][文件清理] 删除文件夹: ${curPath}`);
                     return { files: subResult.files, folders: subResult.folders + 1 };
                 }
 
                 // 保留的文件夹，但清理了内容
                 if (subResult.files > 0 || subResult.folders > 0) {
-                    logger.info(`[R插件][清理垃圾] 清理文件夹内容: ${curPath} (保留文件夹)`);
+                    logger.info(`[R插件][文件清理] 清理文件夹内容: ${curPath} (保留文件夹)`);
                 }
                 return subResult;
             } else {
                 await fs.unlink(curPath);
-                logger.info(`[R插件][清理垃圾] 删除文件: ${curPath}`);
+                logger.info(`[R插件][文件清理] 删除文件: ${curPath}`);
                 return { files: 1, folders: 0 };
             }
         });
@@ -127,7 +116,7 @@ export async function deleteFolderRecursive(folderPath, depth = 0) {
 
         // 只在根目录调用时输出汇总日志
         if (depth === 0) {
-            logger.info(`[R插件][清理垃圾] 汇总：删除了 ${deletedFiles} 个文件，${deletedFolders} 个文件夹`);
+            logger.info(`[R插件][文件清理] 汇总：删除了 ${deletedFiles} 个文件，${deletedFolders} 个文件夹`);
         }
 
         return { files: deletedFiles, folders: deletedFolders };
@@ -148,67 +137,6 @@ export async function readCurrentDir(dirPath) {
     } catch (err) {
         handleError(err);
     }
-}
-
-/**
- * 拷贝文件
- * @param {string} srcDir - 源文件目录
- * @param {string} destDir - 目标文件目录
- * @param {string[]} [specificFiles=[]] - 过滤文件，不填写就拷贝全部
- * @returns {Promise<string[]>} 拷贝的文件列表
- */
-export async function copyFiles(srcDir, destDir, specificFiles = []) {
-    try {
-        await mkdirIfNotExists(destDir);
-        const files = await readCurrentDir(srcDir);
-
-        const filesToCopy = specificFiles.length > 0
-            ? files.filter(file => specificFiles.includes(file))
-            : files;
-
-        logger.info(`[R插件][拷贝文件] 正在将 ${srcDir} 的文件拷贝到 ${destDir} 中`);
-
-        const copiedFiles = [];
-
-        for (const file of filesToCopy) {
-            const srcFile = path.join(srcDir, file);
-            const destFile = path.join(destDir, file);
-            await fs.copyFile(srcFile, destFile);
-            copiedFiles.push(file);
-        }
-
-        logger.info(`[R插件][拷贝文件] 拷贝完成`);
-
-        return copiedFiles;
-    } catch (error) {
-        handleError(error);
-        return [];
-    }
-}
-
-/**
- * 转换路径图片为base64格式
- * @param {string} filePath - 图片路径
- * @returns {Promise<string>} Base64字符串
- */
-export async function toBase64(filePath) {
-    try {
-        const fileData = await fs.readFile(filePath);
-        const base64Data = fileData.toString('base64');
-        return `data:${getMimeType(filePath)};base64,${base64Data}`;
-    } catch (error) {
-        handleError(error);
-    }
-}
-
-/**
- * 辅助函数：根据文件扩展名获取MIME类型
- * @param {string} filePath - 文件路径
- * @returns {string} MIME类型
- */
-function getMimeType(filePath) {
-    const ext = path.extname(filePath).toLowerCase();
-    return mimeTypes[ext] || 'application/octet-stream';
 }
 
 /**
@@ -241,41 +169,6 @@ export async function getMediaFilesAndOthers(folderPath) {
     } catch (err) {
         handleError(err);
     }
-}
-
-/**
- * 将文件路径解析为标准格式
- * @param {string|string[]} input - 输入的文件路径,支持单个字符串路径或路径数组
- * @returns {Array<Object>} 返回解析后的文件信息数组,每个对象包含:
- * - dir: 文件所在目录的完整路径
- * - fileName: 完整的文件名(包含扩展名)
- * - extension: 文件扩展名(如 .js、.txt 等)
- * - baseFileName: 不含扩展名的文件名
- * 
- * @example
- * // 单个文件路径
- * splitPaths('/root/test.txt')  
- * // 返回: [{
- * //   dir: '/root',
- * //   fileName: 'test.txt',
- * //   extension: '.txt',
- * //   baseFileName: 'test'
- * // }]
- * 
- * // 多个文件路径
- * splitPaths(['/root/a.js', '/root/b.css'])
- * @returns {{fileName: string, extension: string, dir: string, baseFileName: string}[]} 返回一个包含文件信息的对象数组
- */
-export function splitPaths(input) {
-    const paths = Array.isArray(input) ? input : [input];
-
-    return paths.map(filePath => {
-        const dir = path.dirname(filePath);
-        const fileName = path.basename(filePath);
-        const extension = path.extname(fileName);
-        const baseFileName = path.basename(fileName, extension); // 去除扩展名的文件名
-        return { dir, fileName, extension, baseFileName };
-    });
 }
 
 /**

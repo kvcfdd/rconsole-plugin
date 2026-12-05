@@ -1,5 +1,3 @@
-export const REDIS_YUNZAI_RESOLVE_CONTROLLER = "Yz:rconsole:resolve:controller"
-
 export const RESOLVE_CONTROLLER_NAME_ENUM = {
     "douyin": "抖音",
     "bili": "哔哩哔哩",
@@ -23,6 +21,5 @@ export const RESOLVE_CONTROLLER_NAME_ENUM = {
     "aircraft": "小飞机",
     "tieba": "贴吧",
     "xiaoheihe": "小黑盒",
-    "weixinChannel": "视频号",
-    "linkShareSummary": "AI总结"
+    "weixinChannel": "视频号"
 }

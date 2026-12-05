@@ -17,7 +17,7 @@ import { spawn } from "node:child_process";
 import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import axios from "axios";
+import http from "./http.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -226,7 +226,7 @@ async function musicsCall(form, cookie = "") {
     if (cookie) {
         headers.Cookie = cookie;
     }
-    const response = await axios.post(url, body, {
+    const response = await http.post(url, body, {
         headers,
         responseType: "arraybuffer",
         timeout: 15000,
@@ -301,7 +301,7 @@ export async function fetchQqSongDetail(songMid = "", options = {}) {
     }
     try {
         const url = `https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?songmid=${encodeURIComponent(songMid)}&format=json`;
-        const response = await axios.get(url, {
+        const response = await http.get(url, {
             headers: {
                 "User-Agent": UA,
                 Referer: "https://y.qq.com/",
@@ -436,7 +436,7 @@ const QUALITY_PREFIX_ORDER = {
 };
 const PREFIX_EXT = { O400: "ogg", M500: "mp3", M800: "mp3", C400: "m4a", RS02: "mp3" };
 
-// 文件名前缀 → 面向用户的音质标签（点歌卡片与分享解析共用一份映射）
+// 文件名前缀 → 面向用户的音质标签
 const FILENAME_QUALITY_LABELS = {
     O400: "低码率OGG",
     M500: "128K",

@@ -1,5 +1,5 @@
 import fs from 'fs/promises';
-import axios from 'axios'
+import http from "./http.js";
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -254,7 +254,7 @@ async function downloadAndModify(url, originalSegment, groupId) {
     }
 
     // 下载图片，添加浏览器请求头避免防盗链
-    const response = await axios({
+    const response = await http({
         method: 'get',
         url,
         responseType: 'arraybuffer',

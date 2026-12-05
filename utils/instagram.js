@@ -1,4 +1,4 @@
-import axios from "axios";
+import http from "./http.js";
 import { COMMON_USER_AGENT } from "../constants/constant.js";
 import { IG_TEMP_PARSE_API } from "../constants/tools.js";
 
@@ -33,7 +33,7 @@ export function extractInstagramUrl(msg = "") {
  */
 export async function fetchInstagramMedia(url) {
     const apiUrl = IG_TEMP_PARSE_API.replace("{}", encodeURIComponent(url));
-    const resp = await axios.get(apiUrl, {
+    const resp = await http.get(apiUrl, {
         headers: {
             "User-Agent": COMMON_USER_AGENT,
         },

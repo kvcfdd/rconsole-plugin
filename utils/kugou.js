@@ -1,4 +1,4 @@
-import axios from "axios";
+import http from "./http.js";
 import { COMMON_USER_AGENT } from "../constants/constant.js";
 
 function normalizeApiServer(apiServer = "") {
@@ -496,7 +496,7 @@ function parseShareMetaFromUrl(url = "", fallbackInfo = null) {
 }
 
 async function fetchKugouPage(url) {
-    const response = await axios.get(url, {
+    const response = await http.get(url, {
         headers: {
             "User-Agent": COMMON_USER_AGENT,
         },
@@ -568,7 +568,7 @@ async function requestKugouApi(apiServer, endpoint, params = {}, cookie = "") {
     if (!baseUrl) {
         throw new Error("未配置酷狗API地址");
     }
-    const response = await axios.get(`${baseUrl}${endpoint}`, {
+    const response = await http.get(`${baseUrl}${endpoint}`, {
         params,
         headers: {
             "User-Agent": COMMON_USER_AGENT,
@@ -626,7 +626,7 @@ export async function searchKugouSongs(apiServer, keyword, options = {}) {
             continue;
         }
         seen.add(normalized.hash);
-        // 点歌缓存不需要 raw，避免 Redis 膨胀
+        // 搜索结果缓存不需要 raw，避免缓存膨胀
         const { raw, ...rest } = normalized;
         list.push(rest);
         if (list.length >= pageSize) {
@@ -741,7 +741,7 @@ export async function getKugouSongInfoByHash(hash, albumId = "", albumAudioId = 
         return null;
     }
 
-    const response = await axios.get("https://m.kugou.com/app/i/getSongInfo.php", {
+    const response = await http.get("https://m.kugou.com/app/i/getSongInfo.php", {
         params: {
             cmd: "playInfo",
             hash,
@@ -939,7 +939,7 @@ export async function parseKugouMusicInfo(message = "") {
 
 export async function resolveKugouRedirect(url) {
     try {
-        const response = await axios.get(url, {
+        const response = await http.get(url, {
             headers: {
                 "User-Agent": COMMON_USER_AGENT,
             },

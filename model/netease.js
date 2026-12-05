@@ -6,7 +6,7 @@ export default class NeteaseModel extends Base {
         this.model = 'netease'
     }
 
-    /** 生成版本信息图片 */
+    /** 生成网易云状态图片 */
     async getData (neteaseData) {
         let data = {
             ...this.screenData,

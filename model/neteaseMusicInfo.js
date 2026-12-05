@@ -6,7 +6,7 @@ export default class NeteaseMusicInfo extends Base {
         this.model = 'neteaseMusicInfo'
     }
 
-    /** 生成版本信息图片 */
+    /** 生成网易云音乐信息图片 */
     async getData (songInfo) {
         return {
             ...this.screenData,

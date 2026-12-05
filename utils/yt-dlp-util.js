@@ -105,31 +105,6 @@ export function ytDlpGetThumbnailUrl(url, isOversea, proxy, cookiePath = "") {
 }
 
 /**
- * 获取封面（下载到本地）
- * @param path 下载路径
- * @param url 视频链接
- * @param isOversea 是否海外
- * @param proxy 代理
- * @param cookiePath cookie路径
- * @returns {Promise<string>} 缩略图文件名
- */
-export function ytDlpGetThumbnail(path, url, isOversea, proxy, cookiePath = "") {
-    return new Promise((resolve, reject) => {
-        const cookieParam = constructCookiePath(url, cookiePath);
-        const command = `yt-dlp --write-thumbnail --convert-thumbnails png --skip-download ${cookieParam} ${constructProxyParam(isOversea, proxy)} "${url}" -P "${path}" -o "thumbnail.%(ext)s"`;
-
-        exec(command, (error, stdout, stderr) => {
-            if (error) {
-                logger.error(`[R插件][yt-dlp] 获取封面失败: ${error.message}`);
-                return reject(error);
-            }
-            // 固定返回 thumbnail.png
-            resolve("thumbnail.png");
-        });
-    });
-}
-
-/**
  * yt-dlp 工具类
  * @returns {Promise<void>}
  * @param path       下载路径

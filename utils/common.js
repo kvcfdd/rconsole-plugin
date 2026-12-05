@@ -1,4 +1,4 @@
-import axios from "axios";
+import http from "./http.js";
 import { exec } from "child_process";
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import fetch from "node-fetch";
@@ -49,7 +49,7 @@ export async function downloadAudio(mp3Url, filePath, title = "temp", redirect =
     }
 
     try {
-        const response = await axios({
+        const response = await http({
             method: 'get',
             url: mp3Url,
             responseType: 'stream',
@@ -135,7 +135,7 @@ async function normalDownloadImg({
     const filepath = `${dir}/${fileName}`;
     await mkdirIfNotExists(dir)
     const writer = fs.createWriteStream(filepath);
-    const axiosConfig = {
+    const httpConfig = {
         headers: {
             "User-Agent": COMMON_USER_AGENT,
             ...headersExt
@@ -144,13 +144,13 @@ async function normalDownloadImg({
     };
     // 添加🪜
     if (isProxy) {
-        axiosConfig.httpsAgent = new HttpsProxyAgent({
+        httpConfig.httpsAgent = new HttpsProxyAgent({
             host: proxyInfo.proxyAddr,
             port: proxyInfo.proxyPort
         });
     }
     try {
-        const res = await axios.get(img, axiosConfig);
+        const res = await http.get(img, httpConfig);
         res.data.pipe(writer);
 
         return new Promise((resolve, reject) => {
@@ -225,33 +225,6 @@ async function downloadImgWithAria2({
 }
 
 /**
- * 批量下载图片到本地
- * @param {Array<string>} imageUrls - 图片URL数组
- * @param {string} dir - 保存目录
- * @returns {Promise<Array<string>>} 返回下载后的本地路径数组
- */
-export async function downloadImagesLocally(imageUrls, dir) {
-    await mkdirIfNotExists(dir);
-    const downloadPromises = imageUrls.map(async (url, index) => {
-        try {
-            const fileName = `temp_${index}_${Date.now()}.jpg`;
-            const filePath = await normalDownloadImg({
-                img: url,
-                dir: dir,
-                fileName: fileName
-            });
-            return filePath;
-        } catch (error) {
-            logger.error(`[R插件][批量图片下载] 下载失败: ${url}, 错误: ${error.message}`);
-            return null;
-        }
-    });
-
-    const results = await Promise.all(downloadPromises);
-    return results.filter(path => path !== null);
-}
-
-/**
  * 通过代理下载图片并返回本地路径
  * 用于下载被墙的图片（如YouTube缩略图 i.ytimg.com）
  * @param {string} imgUrl - 图片URL
@@ -267,7 +240,7 @@ export async function downloadImageViaProxy(imgUrl, dir, proxyUrl, fileName = ""
     await mkdirIfNotExists(dir);
     const filepath = `${dir}/${fileName}`;
     // 先发起请求，成功后再创建文件流，避免请求失败时流未关闭导致 FD 泄露和文件锁定
-    const res = await axios.get(imgUrl, {
+    const res = await http.get(imgUrl, {
         headers: {
             "User-Agent": COMMON_USER_AGENT,
         },
@@ -331,33 +304,6 @@ export function secondsToTime(seconds) {
 }
 
 /**
- * 判断字符串是否是中文（全局判断）
- * @param str
- * @returns {boolean}
- */
-export function isChinese(str) {
-    return /^[\u4e00-\u9fff]+$/.test(str);
-}
-
-/**
- * 判断字符串是否包含中文
- * @param str
- * @returns {boolean}
- */
-export function containsChinese(str) {
-    return /[\u4e00-\u9fff]/.test(str);
-}
-
-/**
- * 判断字符串是否包含中文 &&   检测标点符号
- * @param str
- * @returns {boolean}
- */
-export function containsChineseOrPunctuation(str) {
-    return /[\u4e00-\u9fff\uff00-\uffef]/.test(str);
-}
-
-/**
  * 超过某个长度的字符串换为...
  * @param inputString
  * @param maxLength
@@ -379,7 +325,7 @@ export async function testProxy(host = '127.0.0.1', port = 7890) {
 
     try {
         // 通过代理服务器发起请求
-        await axios.get('https://www.google.com', { httpsAgent });
+        await http.get('https://www.google.com', { httpsAgent });
         logger.mark(logger.yellow('[R插件][梯子测试模块] 检测到梯子'));
         return true;
     } catch (error) {
@@ -388,20 +334,14 @@ export async function testProxy(host = '127.0.0.1', port = 7890) {
     }
 }
 
-export function formatSeconds(seconds) {
-    const minutes = Math.floor(seconds / 60);
-    const remainingSeconds = seconds % 60;
-    return `${minutes}分${remainingSeconds}秒`;
-}
-
 /**
- * 重试 axios 请求
- * @param requestFunction 返回 axios promise 的函数
+ * 重试 http 请求
+ * @param requestFunction 返回 http promise 的函数
  * @param retries 重试次数
  * @param delay 重试延迟（毫秒）
  * @returns {*}
  */
-export async function retryAxiosReq(requestFunction, retries = 3, delay = 1000) {
+export async function retryHttpReq(requestFunction, retries = 3, delay = 1000) {
     try {
         const response = await requestFunction();
         if (!response.data) {
@@ -412,7 +352,7 @@ export async function retryAxiosReq(requestFunction, retries = 3, delay = 1000) 
         if (retries > 0) {
             logger.mark(`[R插件][重试模块]重试中... (${3 - retries + 1}/3) 次`);
             await new Promise(resolve => setTimeout(resolve, delay));
-            return retryAxiosReq(requestFunction, retries - 1, delay);
+            return retryHttpReq(requestFunction, retries - 1, delay);
         } else {
             throw error;
         }

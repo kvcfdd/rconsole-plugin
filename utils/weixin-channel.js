@@ -1,4 +1,4 @@
-import axios from 'axios';
+import http from "./http.js";
 import { WXCHANNEL_YUANBAO_PARSE, WXCHANNEL_FEED_INFO } from '../constants/tools.js';
 
 /**
@@ -88,7 +88,7 @@ function generateRid() {
 export async function parseShareUrl(shareUrl, cookie) {
     logger.info(`[R插件][视频号][parseShareUrl] start, url: ${shareUrl}`);
     const payload = { type: 'video_channel_url', url: shareUrl, scene: 1 };
-    const resp = await axios.post(WXCHANNEL_YUANBAO_PARSE, payload, {
+    const resp = await http.post(WXCHANNEL_YUANBAO_PARSE, payload, {
         headers: { ...PARSE_HEADERS, cookie },
         timeout: 15000,
     });
@@ -118,7 +118,7 @@ export async function getFeedInfo(exportId, generalToken) {
         `&token=${encodeURIComponent(generalToken)}` +
         `&entry_scene=0&eid=${encodeURIComponent(exportId)}`;
 
-    const resp = await axios.post(apiUrl, payload, {
+    const resp = await http.post(apiUrl, payload, {
         headers: { ...FEED_INFO_HEADERS, Referer: referer },
         timeout: 15000,
     });
@@ -167,7 +167,7 @@ export function extractShareUrl(msg) {
  */
 export async function fetchVideoProfile(shareUrl, cookie) {
     if (!cookie) {
-        throw new Error('未配置腾讯元宝 Cookie，请联系管理员设置（#设置视频号Cookie）');
+        throw new Error('未配置腾讯元宝 Cookie，请在 WebUI 配置 weixinChannelYuanbaoCookie');
     }
 
     // Step 1

@@ -1,4 +1,4 @@
-import axios from 'axios';
+import http from "./http.js";
 
 const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
@@ -39,7 +39,7 @@ const getHeaders = (cookie = '') => {
 
 export async function getWeiboData(id, cookie = '') {
     const headers = getHeaders(cookie);
-    const resp = await axios.get(`https://m.weibo.cn/detail/${id}`, { headers, timeout: 10000 });
+    const resp = await http.get(`https://m.weibo.cn/detail/${id}`, { headers, timeout: 10000 });
     const html = typeof resp.data === 'string' ? resp.data : '';
 
     let data = null;
@@ -57,7 +57,7 @@ export async function getWeiboData(id, cookie = '') {
     }
 
     if (!data) {
-        const apiResp = await axios.get(`https://m.weibo.cn/statuses/show?id=${id}`, {
+        const apiResp = await http.get(`https://m.weibo.cn/statuses/show?id=${id}`, {
             headers: { ...headers, 'X-Requested-With': 'XMLHttpRequest' },
             timeout: 10000
         });
@@ -72,7 +72,7 @@ export async function getWeiboComments(id, cookie = '', maxCount = 20) {
     headers['X-Requested-With'] = 'XMLHttpRequest';
 
     try {
-        const resp = await axios.get(`https://m.weibo.cn/comments/hotflow?id=${id}&mid=${id}&max_id_type=0`, {
+        const resp = await http.get(`https://m.weibo.cn/comments/hotflow?id=${id}&mid=${id}&max_id_type=0`, {
             headers,
             timeout: 10000
         });
@@ -111,7 +111,7 @@ export async function getWeiboVoteImages(uid, id, cookie = '') {
 
     try {
         // 请求桌面版HTML页面（需要 uid/id 格式）
-        const resp = await axios.get(`https://weibo.com/${uid}/${id}`, { headers, timeout: 15000 });
+        const resp = await http.get(`https://weibo.com/${uid}/${id}`, { headers, timeout: 15000 });
         const html = typeof resp.data === 'string' ? resp.data : '';
 
         const images = [];
@@ -129,7 +129,7 @@ export async function getWeiboVoteImages(uid, id, cookie = '') {
 
         // 如果从HTML获取失败，尝试API
         if (images.length === 0) {
-            const apiResp = await axios.get(`https://weibo.com/ajax/statuses/show?id=${id}`, { headers, timeout: 10000 });
+            const apiResp = await http.get(`https://weibo.com/ajax/statuses/show?id=${id}`, { headers, timeout: 10000 });
             const jsonStr = JSON.stringify(apiResp.data);
             const apiMatches = jsonStr.matchAll(/https?:\/\/[^"]+sinaimg[^"]+/g);
             for (const m of apiMatches) {

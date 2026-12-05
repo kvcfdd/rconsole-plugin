@@ -1,6 +1,7 @@
 .vitepress
 .cache/
 coverage/
+/config/
 dist/*
 !dist/index.html
 node_modules/

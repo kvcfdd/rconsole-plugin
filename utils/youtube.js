@@ -40,7 +40,3 @@ export function convertToSeconds(timeStr) {
     }
     return timeStr;
 }
-
-export async function autoSelectMusicOrVideoSend() {
-
-}

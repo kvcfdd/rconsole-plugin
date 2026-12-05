@@ -1,4 +1,4 @@
-import axios from "axios";
+import http from "./http.js";
 import { COMMON_USER_AGENT, REDIS_YUNZAI_DOUYIN_EMOJI_CACHE } from "../constants/constant.js";
 import { DY_COMMENT, DY_EMOJI_LIST } from "../constants/tools.js";
 import { redisExistAndGetKey, redisSetKey } from "./redis-util.js";
@@ -241,7 +241,7 @@ export async function fetchDouyinComments(douId, headers) {
         new URLSearchParams(new URL(dyCommentUrl).search).toString(),
         headers["User-Agent"],
     );
-    const commentsResp = await axios.get(`${dyCommentUrl}&a_bogus=${abParam}`, {
+    const commentsResp = await http.get(`${dyCommentUrl}&a_bogus=${abParam}`, {
         headers: {
             ...headers,
             Referer: headers.Referer || "https://www.douyin.com/",
@@ -272,7 +272,7 @@ export async function fetchDouyinEmojiMap(headers = {}, cache = {}) {
         new URLSearchParams(new URL(DY_EMOJI_LIST).search).toString(),
         headers["User-Agent"] || COMMON_USER_AGENT,
     );
-    const resp = await axios.get(`${DY_EMOJI_LIST}&a_bogus=${abParam}`, { headers });
+    const resp = await http.get(`${DY_EMOJI_LIST}&a_bogus=${abParam}`, { headers });
     const emojiList = resp.data?.emoji_list || [];
     const emojiMap = {};
     for (const item of emojiList) {

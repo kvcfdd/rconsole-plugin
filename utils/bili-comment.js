@@ -1,4 +1,4 @@
-import axios from "axios";
+import http from "./http.js";
 import _ from "lodash";
 import { BILI_REPLY_PAGE, BILI_REPLY_WBI_MAIN } from "../constants/tools.js";
 import { BILI_HEADER } from "./bilibili.js";
@@ -408,7 +408,7 @@ async function requestBiliReplyWbi(oid, limit, headers, sessData, type = 1) {
         next: 0,
         ps: limit
     }, sessData);
-    return axios.get(`${BILI_REPLY_WBI_MAIN}?${wbiQuery}`, { headers });
+    return http.get(`${BILI_REPLY_WBI_MAIN}?${wbiQuery}`, { headers });
 }
 
 async function requestBiliReplyPage(oid, limit, headers, type = 1) {
@@ -416,7 +416,7 @@ async function requestBiliReplyPage(oid, limit, headers, type = 1) {
         .replace("{type}", type)
         .replace("{oid}", oid)
         .replace("{ps}", limit);
-    return axios.get(commentUrl, { headers });
+    return http.get(commentUrl, { headers });
 }
 
 export async function fetchBiliComments(oid, options = {}) {

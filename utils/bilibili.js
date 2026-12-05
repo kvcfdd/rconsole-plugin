@@ -1,4 +1,4 @@
-import axios from 'axios'
+import http from "./http.js";
 import { exec, spawn } from 'child_process';
 import child_process from 'node:child_process'
 import fs from "node:fs";
@@ -24,6 +24,32 @@ export const BILI_HEADER = {
     'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/100.0.4896.127 Safari/537.36',
     referer: 'https://www.bilibili.com',
+}
+
+const BILI_PLUGIN_ACCOUNT_FILES = [
+    path.join(process.cwd(), "plugins", "bili", "data", "account.json"),
+    path.join(process.cwd(), "plugins", "bili-plugin", "data", "account.json"),
+]
+
+/**
+ * 读取 bili 插件保存的 SESSDATA
+ * bili 插件未安装、未登录或 Cookie 已过期时返回空字符串
+ * @returns {string}
+ */
+export function getBiliPluginSessData() {
+    for (const file of BILI_PLUGIN_ACCOUNT_FILES) {
+        try {
+            if (!fs.existsSync(file)) continue
+            const account = JSON.parse(fs.readFileSync(file, "utf8"))
+            const sessData = extractSessData(account?.cookies?.SESSDATA)
+            if (!sessData) continue
+            if (account.sessdataExpiresAt && account.sessdataExpiresAt <= Date.now()) continue
+            return sessData
+        } catch (err) {
+            logger.warn(`[R插件][B站Cookie] 读取 ${file} 失败：${err.message}`)
+        }
+    }
+    return ""
 }
 
 /**
@@ -149,7 +175,7 @@ async function normalDownloadBFile(url, fullFileName, progressCallback) {
 
     for (let retry = 0; retry <= maxRetries; retry++) {
         try {
-            return await axios
+            return await http
                 .get(url, {
                     responseType: 'stream',
                     headers: {
@@ -914,7 +940,7 @@ export async function mergeFileToMp4(vFullFileName, aFullFileName, outputFileNam
  * @returns {Promise<void>}
  */
 export async function m4sToMp3(m4sUrl, path) {
-    return axios
+    return http
         .get(m4sUrl, {
             responseType: 'stream',
             headers: {
@@ -1325,7 +1351,7 @@ export async function getBangumiVideoInfo(epId) {
  */
 export async function getDynamic(dynamicId, SESSDATA) {
     const dynamicApi = BILI_DYNAMIC.replace("{}", dynamicId);
-    const resp = await axios.get(dynamicApi, {
+    const resp = await http.get(dynamicApi, {
         headers: {
             ...BILI_HEADER,
             Cookie: `SESSDATA=${SESSDATA}`
@@ -1727,7 +1753,7 @@ async function getArticleCover(cvid, SESSDATA = '') {
     };
 
     try {
-        const viewResp = await axios.get(BILI_ARTICLE_VIEW.replace("{}", cvid), {
+        const viewResp = await http.get(BILI_ARTICLE_VIEW.replace("{}", cvid), {
             headers,
             timeout: 10000
         });
@@ -1740,7 +1766,7 @@ async function getArticleCover(cvid, SESSDATA = '') {
 
     // 兜底
     try {
-        const infoResp = await axios.get(BILI_ARTICLE_INFO.replace("{}", cvid), {
+        const infoResp = await http.get(BILI_ARTICLE_INFO.replace("{}", cvid), {
             headers,
             timeout: 10000
         });
@@ -1764,7 +1790,7 @@ async function getArticleCover(cvid, SESSDATA = '') {
 export async function getScanCodeData(qrcodeSavePath = 'qrcode.png', detectTime = 10, hook = () => {
 }) {
     try {
-        const resp = await axios.get(BILI_SCAN_CODE_GENERATE, { ...BILI_HEADER });
+        const resp = await http.get(BILI_SCAN_CODE_GENERATE, { ...BILI_HEADER });
         // 保存扫码的地址、扫码登录秘钥
         const { url: scanUrl, qrcode_key } = resp.data.data;
         await qrcode.toFile(qrcodeSavePath, scanUrl);
@@ -1780,7 +1806,7 @@ export async function getScanCodeData(qrcodeSavePath = 'qrcode.png', detectTime 
         hook();
         // 检测扫码情况默认 10s 检测一次，并且尝试3次，没扫就拜拜
         while (code !== 0 && attemptCount < maxAttempts) {
-            loginResp = await axios.get(BILI_SCAN_CODE_DETECT.replace("{}", qrcode_key), { ...BILI_HEADER });
+            loginResp = await http.get(BILI_SCAN_CODE_DETECT.replace("{}", qrcode_key), { ...BILI_HEADER });
             code = loginResp.data.data.code;
             await new Promise(resolve => setTimeout(resolve, detectTime * 1000)); // Wait for detectTime seconds
         }

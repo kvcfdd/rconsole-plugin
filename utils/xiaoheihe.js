@@ -58,7 +58,7 @@ function HA(path, timestamp, nonce) {
  * 获取小黑盒完整的API请求参数
  * @param {string} type - 请求类型 ('bbs', 'pc', 'console', 'mobile')
  * @param {string} id - 帖子的 link_id 或 游戏的 appid/steam_appid
- * @returns {object} 可直接用于axios请求的params对象
+ * @returns {object} 可直接用于http请求的params对象
  */
 export function getApiParams(type, id) {
     const pathMap = {

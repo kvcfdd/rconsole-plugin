@@ -1,4 +1,4 @@
-import axios from "axios";
+import http from "../utils/http.js";
 import { exec, execSync } from "child_process";
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import _ from "lodash";
@@ -50,16 +50,11 @@ import {
     douyinTypeMap,
     DOWNLOAD_WAIT_DETECT_FILE_TIME,
     HELP_DOC,
-    MESSAGE_RECALL_TIME,
-    REDIS_YUNZAI_ISOVERSEA,
-    REDIS_YUNZAI_WHITELIST,
-    SUMMARY_PROMPT,
-    transMap,
     TWITTER_BEARER_TOKEN,
     XHS_NO_WATERMARK_HEADER,
     DOUYIN_ARTICLE_CHUNK_SIZE
 } from "../constants/constant.js";
-import { REDIS_YUNZAI_RESOLVE_CONTROLLER, RESOLVE_CONTROLLER_NAME_ENUM } from "../constants/resolve.js";
+import { RESOLVE_CONTROLLER_NAME_ENUM } from "../constants/resolve.js";
 import {
     ANIME_SERIES_SEARCH_LINK,
     ANIME_SERIES_SEARCH_LINK2,
@@ -76,7 +71,6 @@ import {
     DY_LIVE_INFO,
     DY_LIVE_INFO_2,
     DY_TOUTIAO_INFO,
-    GENERAL_REQ_LINK,
     HIBI_API_SERVICE,
     MIYOUSHE_ARTICLE,
     NETEASE_API_CN,
@@ -85,10 +79,8 @@ import {
     QISHUI_MUSIC_TEMP_API,
     QQ_MUSIC_TEMP_API,
     TWITTER_TWEET_INFO,
-    WEIBO_SINGLE_INFO,
     WEISHI_VIDEO_INFO,
     XHS_REQ_LINK,
-    CRAWL_TOOL,
     XHH_BBS_LINK,
     XHH_GAME_LINK,
     XHH_CONSOLE_LINK,
@@ -109,6 +101,7 @@ import {
     downloadBFile,
     filterBiliDescLink,
     getBiliAudio,
+    getBiliPluginSessData,
     getDownloadUrl,
     getDynamic,
     getScanCodeData,
@@ -127,7 +120,7 @@ import {
     downloadM3u8Video,
     estimateReadingTime,
     formatBiliInfo,
-    retryAxiosReq,
+    retryHttpReq,
     secondsToTime,
     testProxy,
     truncateString,
@@ -145,9 +138,8 @@ import {
     splitDouyinArticleText,
 } from "../utils/douyin.js";
 import GeneralLinkAdapter from "../utils/general-link-adapter.js";
-import { contentEstimator } from "../utils/link-share-summary-util.js";
-import { llmRead } from "../utils/llm-util.js";
 import { getDS } from "../utils/mihoyo.js";
+import { getAudioTypeFromUrl, searchAggregateMusic } from "../utils/music-aggregator.js";
 import {
     checkKugouQrLogin,
     buildKugouStatusCardData,
@@ -157,19 +149,17 @@ import {
     getKugouUserDetail,
     getKugouUserVipDetail,
     normalizeKugouQrImage,
+    parseKugouMusicInfo,
     resolveKugouMusicSource
 } from "../utils/kugou.js";
-import { OpenaiBuilder } from "../utils/openai-builder.js";
-import { redisExistKey, redisGetKey, redisSetKey } from "../utils/redis-util.js";
 import { saveTDL, startTDL } from "../utils/tdl-util.js";
 import { genVerifyFp } from "../utils/tiktok.js";
 import Translate from "../utils/trans-strategy.js";
 import { mid2id, getWeiboData, getWeiboComments, getWeiboVoteImages } from "../utils/weibo.js";
 import { fetchVideoProfile, extractShareUrl } from "../utils/weixin-channel.js";
-import { summarizeLink as summarizeLinkByYuanbao, summarizeContent as summarizeContentByYuanbao } from "../utils/weixin-article-yuanbao.js";
 import { convertToSeconds, removeParams, ytbFormatTime } from "../utils/youtube.js";
-import { ytDlpGetDuration, ytDlpGetThumbnail, ytDlpGetThumbnailUrl, ytDlpGetTilt, ytDlpHelper } from "../utils/yt-dlp-util.js";
-import { textArrayToMakeForward, downloadImagesAndMakeForward, cleanupTempFiles, sendImagesInBatches, sendCustomMusicCard } from "../utils/yunzai-util.js";
+import { ytDlpGetDuration, ytDlpGetThumbnailUrl, ytDlpGetTilt, ytDlpHelper } from "../utils/yt-dlp-util.js";
+import { textArrayToMakeForward, sendImagesInBatches, sendCustomMusicCard } from "../utils/yunzai-util.js";
 import { getApiParams, optimizeImageUrl } from "../utils/xiaoheihe.js";
 import { extractInstagramUrl, fetchInstagramMedia, normalizeInstagramMedia } from "../utils/instagram.js";
 import { searchQqMusic, pickQqPlayUrl, resolveQqShareLink, qqQualityLabelFromFilename, isQqTrialFilename } from "../utils/qqmusic.js";
@@ -206,14 +196,6 @@ async function fetchWithRetry(url, options = {}, retries = 3, delay = 1000) {
 
 
 export class tools extends plugin {
-    /**
-     * 构造安全的命令
-     * @type {{existsPromptKey: string, existsTransKey: string}}
-     */
-    static Constants = {
-        existsTransKey: Object.keys(transMap).join("|"),
-    };
-
     constructor() {
         super({
             name: "R插件工具和学习类",
@@ -221,10 +203,6 @@ export class tools extends plugin {
             event: "message",
             priority: 300,
             rule: [
-                {
-                    reg: `^(翻|trans)[${tools.Constants.existsTransKey}]`,
-                    fnc: "trans",
-                },
                 {
                     reg: "(?:(?:v|live)\\.douyin\\.com|webcast\\.amemv\\.com|iesdouyin\\.com|www\\.douyin\\.com/(?:video|note|live|share|jingxuan|discover|article)|m\\.douyin\\.com/share/article|打开(?:抖音|[Dd]ou音)|复制[\\s\\S]{0,80}(?:抖音|[Dd]ou音)|ˇˇ[^\\s]+※※|(?:抖音|[Dd]ou音)[\\s\\S]{0,80}(?:(##|%%|\\$\\$)[A-Za-z0-9_+/=-]{6,}\\1|[￥¥][A-Za-z0-9_+/=-]{6,}[￥¥]|(ωω|ΔΔ|€)[^\\s]{6,}\\2)|(?:(##|%%|\\$\\$)[A-Za-z0-9_+/=-]{6,}\\3|[￥¥][A-Za-z0-9_+/=-]{6,}[￥¥]|(ωω|ΔΔ|€)[^\\s]{6,}\\4)[\\s\\S]{0,80}(?:抖音|[Dd]ou音)|activity_[A-Za-z0-9_=-]{6,})",
                     fnc: "douyin",
@@ -301,10 +279,6 @@ export class tools extends plugin {
                     fnc: "freyr"
                 },
                 {
-                    reg: "(^#总结一下\\s*(http|https):\\/\\/.*|mp.weixin.qq.com|arxiv.org|sspai.com|chinadaily.com.cn|zhihu.com|github.com|v2ex.com)",
-                    fnc: "linkShareSummary"
-                },
-                {
                     reg: "(y.qq.com)",
                     fnc: "qqMusic"
                 },
@@ -373,10 +347,6 @@ export class tools extends plugin {
         this.identifyPrefix = this.toolsConfig.identifyPrefix;
         // 加载直播录制时长
         this.streamDuration = this.toolsConfig.streamDuration;
-        // 加载直播是否开启兼容模式
-        this.streamCompatibility = this.toolsConfig.streamCompatibility;
-        // 加载哔哩哔哩配置
-        this.biliSessData = this.toolsConfig.biliSessData;
         // 加载哔哩哔哩的限制时长
         this.biliDuration = this.toolsConfig.biliDuration;
         // 加载番剧的限制时长
@@ -468,8 +438,8 @@ export class tools extends plugin {
         this.douyinMusic = this.toolsConfig.douyinMusic ?? true;
         // 加载抖音背景音乐发送方式
         this.douyinBGMSendType = this.toolsConfig.douyinBGMSendType ?? 'voice';
-        // 加载全局图片分批阈值（向后兼容旧配置名）
-        this.imageBatchThreshold = this.toolsConfig.imageBatchThreshold || this.toolsConfig.douyinImageBatchThreshold || 50;
+        // 加载全局图片分批阈值
+        this.imageBatchThreshold = this.toolsConfig.imageBatchThreshold || 50;
         // 加载全局单条消息元素限制
         this.msgElementLimit = this.toolsConfig.msgElementLimit || 50;
         // 加载小红书Cookie
@@ -483,12 +453,6 @@ export class tools extends plugin {
         this.queue = new PQueue({ concurrency: Number(this.toolsConfig.queueConcurrency) });
         // 视频下载的并发数量
         this.videoDownloadConcurrency = this.toolsConfig.videoDownloadConcurrency;
-        // ai接口
-        this.aiBaseURL = this.toolsConfig.aiBaseURL;
-        // ai api key
-        this.aiApiKey = this.toolsConfig.aiApiKey;
-        // ai模型
-        this.aiModel = this.toolsConfig.aiModel;
         // 强制使用海外服务器
         this.forceOverseasServer = this.toolsConfig.forceOverseasServer;
         // 解析图片是否合并转发
@@ -501,38 +465,16 @@ export class tools extends plugin {
         this.weiboComments = this.toolsConfig.weiboComments ?? true;
         // 加载小黑盒Cookie
         this.xiaoheiheCookie = this.toolsConfig.xiaoheiheCookie;
-        // 加载视频号（腾讯元宝）Cookie —— 支持运行时通过 #设置视频号Cookie 命令更新
+        // 加载视频号（腾讯元宝）Cookie
         this.weixinChannelYuanbaoCookie = this.toolsConfig.weixinChannelYuanbaoCookie;
-        // 加载链接总结解析模式：general-通用（默认），yuanbao-元宝
-        this.linkSummaryResolveMode = this.toolsConfig.linkSummaryResolveMode || 'general';
-        // 元宝模式可选模型：hunyuan_gpt_175B_0404 / deep_seek_v3
-        this.linkSummaryYuanbaoModel = this.toolsConfig.linkSummaryYuanbaoModel || 'hunyuan_gpt_175B_0404';
     }
 
-    // 翻译插件
-    async trans(e) {
-        const languageReg = /翻(.)/s;
-        let msg = e.msg.trim();
-        const language = languageReg.exec(msg);
-        if (!(language[1] in transMap)) {
-            e.reply(
-                "输入格式有误或暂不支持该语言！\n例子：翻中 China's policy has been consistent, but Japan chooses a path of mistrust, decoupling and military expansion",
-            );
-            return;
-        }
-        let place = msg.slice(1 + language[1].length);
-        if (_.isEmpty(place)) {
-            const reply = await e?.getReply();
-            if (reply !== undefined) {
-                place = reply.message.find(item => item.text !== undefined).text;
-            } else {
-                return;
-            }
-        }
-        // 如果没有百度那就Google
-        const translateResult = await this.translateEngine.translate(place, language[1]);
-        e.reply(translateResult.trim(), true);
-        return true;
+    /**
+     * B站登录凭证：优先使用 bili 插件保存的 SESSDATA，其次使用本插件配置
+     * @returns {string}
+     */
+    get biliSessData() {
+        return getBiliPluginSessData() || config.getConfig("tools").biliSessData || "";
     }
 
     // 抖音解析
@@ -559,7 +501,7 @@ export class tools extends plugin {
             if (!commandResult.itemId && !commandResult.roomId && !commandResult.webRid) {
                 // 仅当文本明显带有抖音口令上下文时给出失效提示
                 if (/(?:抖音|[Dd]ou音)|ˇˇ[^\s]+※※/.test(msg)) {
-                    e.reply("抖音口令无效或已过期，请重新复制分享内容");
+                    this.replyParseFailed(e, "抖音口令无效或已过期");
                     return true;
                 }
                 return false;
@@ -591,7 +533,7 @@ export class tools extends plugin {
 
             // 当前版本需要填入cookie
             if (_.isEmpty(this.douyinCookie)) {
-                e.reply(`检测到没有Cookie，无法解析抖音${HELP_DOC}`);
+                this.replyParseFailed(e, "未配置抖音 Cookie");
                 return;
             }
 
@@ -612,12 +554,12 @@ export class tools extends plugin {
             const resDyApi = `${dyApi}&a_bogus=${abParam}`;
 
             try {
-                const dyResponse = () => axios.get(resDyApi, { headers });
-                const data = await retryAxiosReq(dyResponse);
+                const dyResponse = () => http.get(resDyApi, { headers });
+                const data = await retryHttpReq(dyResponse);
                 const item = data.aweme_detail;
 
                 if (!item) {
-                    e.reply("解析抖音动图失败，请稍后再试！");
+                    this.replyParseFailed(e, "抖音动图解析失败");
                     return true;
                 }
 
@@ -643,7 +585,7 @@ export class tools extends plugin {
 
             } catch (error) {
                 logger.error(`[R插件][抖音动图] 解析失败: ${error.message}`);
-                e.reply("解析抖音动图失败，请稍后再试！");
+                this.replyParseFailed(e, "抖音动图解析失败");
             }
             return true;
         }
@@ -689,7 +631,7 @@ export class tools extends plugin {
             })) {
                 return true;
             }
-            e.reply(`检测到没有Cookie，无法解析抖音${HELP_DOC}`);
+            this.replyParseFailed(e, "未配置抖音 Cookie");
             return;
         }
         let triedAppBackup = false;
@@ -712,7 +654,7 @@ export class tools extends plugin {
             } else {
                 e.reply(dySendContent, `\n🏄‍♂️在线人数：${user_count}人正在观看`);
             }
-            // 下载10s的直播流
+            // 录制一段直播流
             await this.sendStreamSegment(e, stream_url?.flv_pull_url?.HD1 || stream_url?.flv_pull_url?.FULL_HD1 || stream_url?.flv_pull_url?.SD1 || stream_url?.flv_pull_url?.SD2);
             return;
         } else {
@@ -729,7 +671,7 @@ export class tools extends plugin {
         headers['Referer'] = `https://www.douyin.com/`;
         // 定义一个dy请求（非直播遇到 403/401 或空数据时不重试 直接交给 App 端兜底）
         const dyResponse = async () => {
-            const resp = await axios.get(resDyApi, {
+            const resp = await http.get(resDyApi, {
                 headers,
                 timeout: 10000,
                 validateStatus: status => (status >= 200 && status < 300) || (!isLiveUrl && (status === 401 || status === 403)),
@@ -741,7 +683,7 @@ export class tools extends plugin {
         };
         // 如果失败进行3次重试
         try {
-            const data = await retryAxiosReq(dyResponse);
+            const data = await retryHttpReq(dyResponse);
             // saveJsonToFile(data);
             // 直播数据逻辑
             if (douUrl.includes("live")) {
@@ -755,7 +697,7 @@ export class tools extends plugin {
                 } else {
                     e.reply(dySendContent, `\n🏄‍♂️在线人数：${user_count_str}人正在观看`);
                 }
-                // 下载10s的直播流
+                // 录制一段直播流
                 await this.sendStreamSegment(e, stream_url?.flv_pull_url?.HD1 || stream_url?.flv_pull_url?.FULL_HD1 || stream_url?.flv_pull_url?.SD1 || stream_url?.flv_pull_url?.SD2);
                 return;
             }
@@ -779,7 +721,7 @@ export class tools extends plugin {
                 })) {
                     return true;
                 }
-                e.reply("R插件无法识别到当前抖音内容，请换一个试试！");
+                this.replyParseFailed(e, "无法识别抖音内容");
                 return;
             }
 
@@ -852,7 +794,7 @@ export class tools extends plugin {
                 : (item.video?.play_addr?.url_list?.[0] || "");
             if (!resUrl) {
                 logger.warn(`[R插件][抖音] 作品 ${douId} 视频流地址为空`);
-                e.reply("R插件未能获取到当前抖音视频播放地址，请稍后再试！");
+                this.replyParseFailed(e, "未获取到抖音视频播放地址");
                 return;
             }
             const dyCover = item.video?.cover?.url_list?.[0]
@@ -932,7 +874,7 @@ export class tools extends plugin {
             }
         } else {
             logger.warn(`[R插件][抖音] 作品 ${douId} 未识别到可解析类型 aweme_type=${item?.aweme_type}`);
-            e.reply("R插件无法识别到当前抖音内容，请换一个试试！");
+            this.replyParseFailed(e, "无法识别抖音内容");
         }
     }
 
@@ -1034,10 +976,7 @@ export class tools extends plugin {
             }
         } catch (error) {
             logger.error(`[R插件][抖音长图文] 解析失败 itemId=${itemId}: ${error.message}`);
-            const userTip = _.isEmpty(this.douyinCookie)
-                ? "抖音长图文解析失败，未配置 Cookie 且开放平台接口暂不可用"
-                : "抖音长图文解析失败，作品可能已删除或 Cookie 已失效";
-            e.reply(userTip);
+            this.replyParseFailed(e, "抖音长图文解析失败");
         }
     }
 
@@ -1246,22 +1185,18 @@ export class tools extends plugin {
      * @param second
      */
     async sendStreamSegment(e, stream_url, second = this.streamDuration) {
-        let outputFilePath = `${this.getCurDownloadPath(e)}/stream_${second}s.flv`;
-        // 删除临时文件
-        if (this.streamCompatibility) {
-            await checkAndRemoveFile(outputFilePath.replace("flv", "mp4"));
-        } else {
-            await checkAndRemoveFile(outputFilePath);
-        }
+        const outputFilePath = `${this.getCurDownloadPath(e)}/stream_${second}s.flv`;
+        const mp4FilePath = outputFilePath.replace(/\.flv$/, ".mp4");
+        // 删除旧临时文件
+        await checkAndRemoveFile(outputFilePath);
+        await checkAndRemoveFile(mp4FilePath);
 
-        // 创建一个取消令牌
-        const CancelToken = axios.CancelToken;
-        const source = CancelToken.source();
+        const controller = new AbortController();
 
         try {
-            const response = await axios.get(stream_url, {
+            const response = await http.get(stream_url, {
                 responseType: 'stream',
-                cancelToken: source.token,
+                signal: controller.signal,
             });
             logger.info("[R插件][发送直播流] 正在下载直播流...");
 
@@ -1272,30 +1207,43 @@ export class tools extends plugin {
             setTimeout(async () => {
                 logger.info(`[R插件][发送直播流] 直播下载 ${second} 秒钟到，停止下载！`);
                 // 取消请求
-                source.cancel('[R插件][发送直播流] 下载时间到，停止请求');
+                controller.abort();
                 response.data.unpipe(file); // 取消管道连接
-                file.end(); // 结束写入
-                // 这里判断是否开启兼容模式
-                if (this.streamCompatibility) {
-                    logger.info(`[R插件][发送直播流] 开启兼容模式，开始转换mp4格式...`);
-                    const resolvedOutputPath = await convertFlvToMp4(outputFilePath, outputFilePath.replace(".flv", ".mp4"));
-                    fs.unlinkSync(outputFilePath);
-                    outputFilePath = resolvedOutputPath;
+                await new Promise(resolve => {
+                    file.once("finish", resolve);
+                    file.once("error", resolve);
+                    file.end();
+                });
+                let videoPath = mp4FilePath;
+                try {
+                    logger.info(`[R插件][发送直播流] 开始转换mp4格式...`);
+                    videoPath = await convertFlvToMp4(outputFilePath, mp4FilePath);
+                    await checkAndRemoveFile(outputFilePath);
                     logger.info(`[R插件][发送直播流] 转换完成，开始发送视频...`);
+                } catch (err) {
+                    logger.warn(`[R插件][发送直播流] 转换失败，直接改后缀发送: ${err.message}`);
+                    try {
+                        await checkAndRemoveFile(mp4FilePath);
+                        await fs.promises.rename(outputFilePath, mp4FilePath);
+                        videoPath = mp4FilePath;
+                    } catch (renameErr) {
+                        logger.error(`[R插件][发送直播流] 改后缀失败，直接发送原文件: ${renameErr.message}`);
+                        videoPath = outputFilePath;
+                    }
                 }
-                await this.sendVideoToUpload(e, outputFilePath);
+                await this.sendVideoToUpload(e, videoPath);
             }, second * 1000);
 
             // 监听请求被取消的情况
             response.data.on('error', (err) => {
-                if (axios.isCancel(err)) {
+                if (http.isCancel(err)) {
                     logger.info('请求已取消:', err.message);
                 } else {
                     logger.error('下载过程中发生错误:', err.message);
                 }
             });
         } catch (error) {
-            if (axios.isCancel(error)) {
+            if (http.isCancel(error)) {
                 logger.info('请求已取消:', error.message);
             } else {
                 logger.error(`下载失败: ${error.message}`);
@@ -1686,28 +1634,33 @@ export class tools extends plugin {
         const isOversea = await this.isOverseasServer();
         // 如果不是海外用户且没有梯子直接返回
         if (!isOversea && !(await testProxy(this.proxyAddr, this.proxyPort))) {
-            e.reply("检测到没有梯子，无法解析TikTok");
+            this.replyParseFailed(e, "未检测到代理，无法解析 TikTok");
             return false;
         }
-        // 处理链接
-        let url = e.msg.trim();
-        // 去除多余参数
-        const parsedUrl = new URL(url);
-        parsedUrl.search = '';
-        const cleanedTiktokUrl = parsedUrl.toString();
-        // 下载逻辑
-        const path = this.getCurDownloadPath(e);
-        const rawTitle = (await ytDlpGetTilt(url, isOversea, this.myProxy)).toString().replace(/\n/g, '');
-        // 使用通用文件名，避免特殊字符问题
-        const videoFilename = `tiktok.mp4`;
+        try {
+            // 处理链接
+            let url = e.msg.trim();
+            // 去除多余参数
+            const parsedUrl = new URL(url);
+            parsedUrl.search = '';
+            const cleanedTiktokUrl = parsedUrl.toString();
+            // 下载逻辑
+            const path = this.getCurDownloadPath(e);
+            const rawTitle = (await ytDlpGetTilt(url, isOversea, this.myProxy)).toString().replace(/\n/g, '');
+            // 使用通用文件名，避免特殊字符问题
+            const videoFilename = `tiktok.mp4`;
 
-        // 清理可能存在的旧文件
-        await checkAndRemoveFile(`${path}/${videoFilename}`);
+            // 清理可能存在的旧文件
+            await checkAndRemoveFile(`${path}/${videoFilename}`);
 
-        e.reply(`${this.identifyPrefix}识别：TikTok，视频下载中请耐心等待 \n${rawTitle}`);
-        // 使用通用文件名下载
-        await ytDlpHelper(path, cleanedTiktokUrl, isOversea, this.myProxy, this.videoDownloadConcurrency, 'tiktok');
-        await this.sendVideoToUpload(e, `${path}/${videoFilename}`);
+            e.reply(`${this.identifyPrefix}识别：TikTok，视频下载中请耐心等待 \n${rawTitle}`);
+            // 使用通用文件名下载
+            await ytDlpHelper(path, cleanedTiktokUrl, isOversea, this.myProxy, this.videoDownloadConcurrency, 'tiktok');
+            await this.sendVideoToUpload(e, `${path}/${videoFilename}`);
+        } catch (err) {
+            logger.error(`[R插件][TikTok] 解析失败: ${err.message}`);
+            this.replyParseFailed(e, "TikTok 解析失败");
+        }
         return true;
     }
 
@@ -1728,14 +1681,14 @@ export class tools extends plugin {
 
         // 更新到配置文件
         config.updateField("tools", "biliSessData", SESSDATA);
-        e.reply('登录成功！相关信息已保存至配置文件', true);
+        e.reply('登录成功！相关信息已保存至配置文件\n若 bili 插件已登录，B站请求会优先使用 bili 插件的 Cookie', true);
         return true;
     }
 
     // B站状态
     async biliState(e) {
         if (!this.biliSessData) {
-            e.reply("未检测到 B 站登录信息，请填写 SessData");
+            e.reply("未检测到 B 站登录信息，请先在 bili 插件登录或填写 biliSessData");
             return;
         }
 
@@ -1864,7 +1817,7 @@ export class tools extends plugin {
         // 处理动态
         if (url.includes("t.bilibili.com") || url.includes("bilibili.com\/opus") || url.includes("bilibili.com\/dynamic")) {
             if (_.isEmpty(this.biliSessData)) {
-                e.reply("检测到没有填写biliSessData，无法解析动态");
+                this.replyParseFailed(e, "未获取到 B 站登录信息，无法解析动态");
                 return true;
             }
             url = await this.biliDynamic(e, url, this.biliSessData);
@@ -2115,7 +2068,7 @@ export class tools extends plugin {
             "收藏": favorite,
         };
 
-        // 截断标题，查看Redis中是否存在，避免频繁走网络连接
+        // 截断标题
         const title = result.title;
 
         // 识别类型：番剧/综艺/纪录片等
@@ -2221,7 +2174,7 @@ export class tools extends plugin {
                             }
                         } else {
                             logger.error(`[R插件][BBDown] 未找到下载的视频文件`);
-                            e.reply("BBDown下载完成但未找到视频文件，请重试");
+                            this.replyParseFailed(e, "BBDown 下载完成但未找到视频文件");
                             return false;
                         }
                     }
@@ -2253,7 +2206,7 @@ export class tools extends plugin {
                 // 处理智能分辨率超限跳过的情况
                 if (data.skipReason) {
                     logger.warn(`[R插件][BILI下载] ${data.skipReason}`);
-                    e.reply(`⚠️ ${data.skipReason}`);
+                    this.replyParseFailed(e, data.skipReason);
                     return false;
                 }
 
@@ -2281,7 +2234,7 @@ export class tools extends plugin {
             } catch (err) {
                 // 错误处理
                 logger.error('[R插件][哔哩哔哩视频发送]下载错误，具体原因为:', err);
-                e.reply("解析失败，请重试一下");
+                this.replyParseFailed(e, "哔哩哔哩视频下载失败");
                 return false;
             }
         });
@@ -2295,7 +2248,7 @@ export class tools extends plugin {
      */
     async biliOnlineTotal(bvid, cid) {
         try {
-            const data = await retryAxiosReq(() => axios.get(BILI_ONLINE.replace("{0}", bvid).replace("{1}", cid)));
+            const data = await retryHttpReq(() => http.get(BILI_ONLINE.replace("{0}", bvid).replace("{1}", cid)));
             return { total: data.data.total, count: data.data.count };
         } catch (err) {
             logger.warn(`[R插件][BILI在线人数] 获取失败，跳过显示: ${err.message}`);
@@ -2310,11 +2263,8 @@ export class tools extends plugin {
             getBiliAudio(videoId, "").then(async audioUrl => {
                 const path = this.getCurDownloadPath(e);
                 const biliMusicPath = await m4sToMp3(audioUrl, path);
-                // 发送语音
-                e.reply(segment.record(biliMusicPath));
-                // 上传群文件
-                await this.uploadGroupFile(e, biliMusicPath);
-            });
+                await this.sendMusicFile(e, biliMusicPath, "mp3");
+            }).catch(err => logger.error(`[R插件][B站音乐] 发送失败: ${err.message}`));
         });
         return true;
     }
@@ -2449,7 +2399,7 @@ export class tools extends plugin {
             }
         } catch (err) {
             logger.error(`[R插件][哔哩哔哩动态] 解析失败: ${err.message}`);
-            await e.reply(`哔哩哔哩动态解析失败，请检查链接是否正确或稍后重试`);
+            this.replyParseFailed(e, "哔哩哔哩动态解析失败");
         }
         return url;
     }
@@ -2473,7 +2423,7 @@ export class tools extends plugin {
             const summaryUrl = `${BILI_SUMMARY}?${wbi}`;
             logger.info(summaryUrl);
             // 使用重试请求
-            const respData = await retryAxiosReq(() => axios.get(summaryUrl, {
+            const respData = await retryHttpReq(() => http.get(summaryUrl, {
                 headers: {
                     Cookie: `SESSDATA=${this.biliSessData}`
                 }
@@ -2514,7 +2464,7 @@ export class tools extends plugin {
      * @returns {Promise<*>}
      */
     async getBiliStreamInfo(liveId) {
-        return axios.get(`${BILI_STREAM_INFO}?room_id=${liveId}`, {
+        return http.get(`${BILI_STREAM_INFO}?room_id=${liveId}`, {
             headers: {
                 'User-Agent': COMMON_USER_AGENT,
             }
@@ -2527,7 +2477,7 @@ export class tools extends plugin {
      * @returns {Promise<*>}
      */
     async getBiliStream(liveId) {
-        return axios.get(`${BILI_STREAM_FLV}?cid=${liveId}`, {
+        return http.get(`${BILI_STREAM_FLV}?cid=${liveId}`, {
             headers: {
                 'User-Agent': COMMON_USER_AGENT,
             }
@@ -2627,7 +2577,7 @@ export class tools extends plugin {
         const reg = /https?:\/\/(x|r|twitter)\.com\/([\w]+)\/status\/(\d+)(\/photo\/\d+)?(\?[^\s]*)?/;
         const match = reg.exec(e.msg);
         if (!match) {
-            await e.reply("❌ 无法识别 X 链接");
+            this.replyParseFailed(e, "无法识别 X 链接");
             return true;
         }
 
@@ -2688,7 +2638,7 @@ export class tools extends plugin {
             }
 
             if (!tweet) {
-                await e.reply("❌ 抓取失败，未获取到推文内容。可能需要配置 X Cookie");
+                this.replyParseFailed(e, "未获取到推文内容，可能需要配置 X Cookie");
                 return true;
             }
 
@@ -2719,7 +2669,7 @@ export class tools extends plugin {
             if (hasVideos) {
                 const videosWithUrl = tweet.videos.filter(v => v.url);
                 if (videosWithUrl.length === 0 && !hasPhotos) {
-                    await e.reply("❌ 推文包含视频，但未解析到可下载地址");
+                    this.replyParseFailed(e, "推文包含视频但未解析到可下载地址");
                     return true;
                 }
                 for (const video of videosWithUrl) {
@@ -2728,7 +2678,7 @@ export class tools extends plugin {
                         await e.reply(segment.video(videoPath));
                     } catch (err) {
                         logger.error(`[R插件][X] 视频下载失败: ${err.message}`);
-                        await e.reply('❌ 小蓝鸟视频下载失败，请稍后重试');
+                        this.replyParseFailed(e, "X 视频下载失败");
                     }
                 }
             }
@@ -2787,16 +2737,11 @@ export class tools extends plugin {
                 return true;
             }
 
-            await e.reply("❌ 未解析到图片、视频或文本内容。可能需要配置 X Cookie");
+            this.replyParseFailed(e, "未解析到图片、视频或文本内容");
             return true;
         } catch (err) {
             logger.error(`[R插件][X] 解析失败: ${err.message}`);
-            const errMsg = String(err?.message || '');
-            let userHint = '❌ 小蓝鸟解析失败，请稍后重试';
-            if (errMsg.includes('TLS') || errMsg.includes('Handshake') || errMsg.includes('EOF') || errMsg.includes('Client network socket disconnected') || errMsg.includes('495')) {
-                userHint = '❌ 小蓝鸟连接不稳定，请稍后重试';
-            }
-            await e.reply(userHint);
+            this.replyParseFailed(e, "X 解析失败");
             return true;
         } finally {
             await releaseTwitterCycleTls();
@@ -2817,13 +2762,13 @@ export class tools extends plugin {
         // Instagram 在国内无法直连，统一按海外/代理处理
         const isOversea = await this.isOverseasServer();
         if (!isOversea && !(await testProxy(this.proxyAddr, this.proxyPort))) {
-            e.reply("检测到没有梯子，无法解析 Instagram");
+            this.replyParseFailed(e, "未检测到代理，无法解析 Instagram");
             return false;
         }
 
         const igUrl = extractInstagramUrl(e.msg);
         if (!igUrl) {
-            await e.reply("❌ 无法识别 Instagram 链接");
+            this.replyParseFailed(e, "无法识别 Instagram 链接");
             return true;
         }
 
@@ -2832,7 +2777,7 @@ export class tools extends plugin {
             const media = normalizeInstagramMedia(raw);
             if (!media) {
                 logger.error(`[R插件][Instagram] 解析失败，原始返回: ${JSON.stringify(raw).slice(0, 500)}`);
-                await e.reply("❌ Instagram 解析失败，第三方临时接口可能已下架或失效，请稍后重试");
+                this.replyParseFailed(e, "Instagram 解析失败");
                 return true;
             }
 
@@ -2858,7 +2803,7 @@ export class tools extends plugin {
                     await e.reply(segment.video(videoPath));
                 } catch (err) {
                     logger.error(`[R插件][Instagram] 视频下载失败: ${err.message}`);
-                    await e.reply('❌ Instagram 视频下载失败，请稍后重试');
+                    this.replyParseFailed(e, "Instagram 视频下载失败");
                 }
                 return true;
             }
@@ -2907,11 +2852,11 @@ export class tools extends plugin {
             }
 
             // 既无视频也无图片：预览文案已发送，无额外媒体可下发
-            await e.reply("❌ 未解析到图片或视频，第三方临时接口可能已下架或失效");
+            this.replyParseFailed(e, "未解析到图片或视频");
             return true;
         } catch (err) {
             logger.error(`[R插件][Instagram] 解析失败: ${err.message}`);
-            await e.reply("❌ Instagram 解析失败，第三方临时接口可能已下架或失效，请稍后重试");
+            this.replyParseFailed(e, "Instagram 解析失败");
             return true;
         }
     }
@@ -2935,16 +2880,18 @@ export class tools extends plugin {
             inputMsg = "https://www.acfun.cn/v/" + /ac\d+/.exec(inputMsg)[0];
         }
 
-        parseUrl(inputMsg).then(res => {
-            e.reply(`${this.identifyPrefix}识别：猴山，${res.videoName}`);
-            parseM3u8(res.urlM3u8s[res.urlM3u8s.length - 1]).then(res2 => {
-                downloadM3u8Videos(res2.m3u8FullUrls, path).then(_ => {
-                    mergeAcFileToMp4(res2.tsNames, path, `${path}out.mp4`).then(_ => {
-                        this.sendVideoToUpload(e, `${path}out.mp4`);
-                    });
-                });
+        parseUrl(inputMsg)
+            .then(res => {
+                e.reply(`${this.identifyPrefix}识别：猴山，${res.videoName}`);
+                return parseM3u8(res.urlM3u8s[res.urlM3u8s.length - 1]);
+            })
+            .then(res2 => downloadM3u8Videos(res2.m3u8FullUrls, path).then(() => res2))
+            .then(res2 => mergeAcFileToMp4(res2.tsNames, path, `${path}out.mp4`))
+            .then(() => this.sendVideoToUpload(e, `${path}out.mp4`))
+            .catch(err => {
+                logger.error(`[R插件][AcFun] 解析失败: ${err.message}`);
+                this.replyParseFailed(e, "AcFun 解析失败");
             });
-        });
         return true;
     }
 
@@ -3049,7 +2996,7 @@ export class tools extends plugin {
                 }
             } catch (err) {
                 logger.error(`[R插件][xhs] 短链跳转失败: ${err.message}`);
-                e.reply(`小红书短链解析失败，请稍后重试或换一条链接\n${HELP_DOC}`);
+                this.replyParseFailed(e, "小红书短链解析失败");
                 return false;
             }
         } else {
@@ -3059,6 +3006,7 @@ export class tools extends plugin {
                 parsedUrl = new URL(msgUrl);
             } catch (err) {
                 logger.info(`[R插件][xhs] 链接解析失败: ${err.message}, url=${msgUrl}`);
+                this.replyParseFailed(e, "小红书链接解析失败");
                 return false;
             }
             id = /\/(?:explore|discovery\/item)\/([0-9a-fA-F]+)/i.exec(parsedUrl.pathname)?.[1];
@@ -3070,7 +3018,7 @@ export class tools extends plugin {
         // 缺参时记明确日志，避免“没反应也不报错”
         if (_.isEmpty(this.xiaohongshuCookie) || _.isEmpty(id) || _.isEmpty(xsecToken) || _.isEmpty(xsecSource)) {
             logger.info(`[R插件][xhs] 参数不完整 cookie=${!_.isEmpty(this.xiaohongshuCookie)} id=${id || "-"} xsec_token=${xsecToken ? "yes" : "no"} xsec_source=${xsecSource || "-"}`);
-            e.reply(`请检查以下问题：\n1. 是否填写 Cookie\n2. 链接是否有id\n3. 链接是否有 xsec_token 和 xsec_source\n${HELP_DOC}`);
+            this.replyParseFailed(e, "小红书链接参数不完整");
             return false;
         }
 
@@ -3085,7 +3033,7 @@ export class tools extends plugin {
         const matchedState = xhsHtml.match(reg);
         if (!matchedState?.[1]) {
             logger.warn(`[R插件][xhs] 页面未找到 __INITIAL_STATE__，status=${resp.status} htmlLen=${xhsHtml.length}`);
-            e.reply(`小红书页面数据解析失败，可能被验证或 Cookie 失效\n${HELP_DOC}`);
+            this.replyParseFailed(e, "小红书页面数据解析失败");
             return false;
         }
         let resJson;
@@ -3093,14 +3041,14 @@ export class tools extends plugin {
             resJson = this.parseXhsInitialState(matchedState[1]);
         } catch (err) {
             logger.error(`[R插件][xhs] __INITIAL_STATE__ JSON 解析失败: ${err.message}`);
-            e.reply(`小红书数据解析失败，请稍后重试\n${HELP_DOC}`);
+            this.replyParseFailed(e, "小红书数据解析失败");
             return false;
         }
         // saveJsonToFile(resJson);
         // 检测无效 Cookie / 笔记不可见
         if (resJson?.note === undefined || resJson?.note?.noteDetailMap?.[id]?.note === undefined) {
             logger.info(`[R插件][xhs] noteDetailMap 缺失 id=${id} noteKeys=${Object.keys(resJson?.note?.noteDetailMap || {}).join(",") || "-"}`);
-            e.reply(`检测到无效的小红书 Cookie，可以尝试清除缓存和cookie 或者 换一个浏览器进行获取\n${HELP_DOC}`);
+            this.replyParseFailed(e, "小红书 Cookie 无效或笔记不可见");
             return false;
         }
         // 提取出数据
@@ -3120,7 +3068,7 @@ export class tools extends plugin {
 
             if (!xhsVideoUrl) {
                 logger.warn('[R插件][xhs] 未能提取到小红书视频链接');
-                e.reply('未能获取到该视频的播放链接，可能已被风控或需要更新解析规则');
+                this.replyParseFailed(e, "未能获取到小红书视频播放链接");
                 return false;
             }
 
@@ -3257,7 +3205,16 @@ export class tools extends plugin {
         const id =
             /(?=musicId).*?(?=&)/.exec(e.msg.trim())?.[0].replace("musicId=", "") ||
             /(?=mvId).*?(?=&)/.exec(e.msg.trim())?.[0].replace("mvId=", "");
-        const { name, album, artist, albumPic120, categorys } = await getBodianMusicInfo(id);
+        if (!id) {
+            this.replyParseFailed(e, "未提取到波点音乐 ID");
+            return true;
+        }
+        const bodianInfo = await getBodianMusicInfo(id);
+        if (!bodianInfo) {
+            this.replyParseFailed(e, "波点音乐信息获取失败");
+            return true;
+        }
+        const { name, album, artist, albumPic120, categorys } = bodianInfo;
         e.reply([
             `${this.identifyPrefix}识别：波点音乐，${name}-${album}-${artist}\n标签：${categorys
                 .map(item => item.name)
@@ -3266,18 +3223,16 @@ export class tools extends plugin {
         ]);
         if (e.msg.includes("musicId")) {
             const path = `${this.getCurDownloadPath(e)}`;
-            await getBodianAudio(id, path, `${name}-${artist}`).then(sendPath => {
-                // 发送语音
-                e.reply(segment.record(sendPath));
-                // Upload group file
-                this.uploadGroupFile(e, sendPath);
-                // Delete file
-                checkAndRemoveFile(sendPath);
-            });
+            const sendPath = await getBodianAudio(id, path, `${name}-${artist}`);
+            if (sendPath) await this.sendMusicFile(e, sendPath, "mp3").catch(err => logger.error(`[R插件][波点] 发送失败: ${err.message}`));
         } else if (e.msg.includes("mvId")) {
             await getBodianMv(id).then(res => {
+                if (!res) {
+                    this.replyParseFailed(e, "波点 MV 信息获取失败");
+                    return;
+                }
                 // 下载 && 发送
-                const { coverUrl, highUrl, lowUrl, shortLowUrl } = res;
+                const { lowUrl } = res;
                 this.downloadVideo(lowUrl, false, null, this.videoDownloadConcurrency, 'bodian.mp4').then(videoPath => {
                     e.reply(segment.video(videoPath));
                 });
@@ -3297,7 +3252,7 @@ export class tools extends plugin {
         const statusUrl = `${autoSelectNeteaseApi}/login/status`;
 
         try {
-            const statusResponse = await axios.get(statusUrl, {
+            const statusResponse = await http.get(statusUrl, {
                 headers: {
                     "User-Agent": COMMON_USER_AGENT,
                     "Cookie": cookie,
@@ -3309,7 +3264,7 @@ export class tools extends plugin {
                 return;
             }
 
-            const vipResponse = await axios.get(`${autoSelectNeteaseApi}/vip/info?uid=${userInfo.userId}`, {
+            const vipResponse = await http.get(`${autoSelectNeteaseApi}/vip/info?uid=${userInfo.userId}`, {
                 headers: {
                     "User-Agent": COMMON_USER_AGENT,
                     "Cookie": cookie,
@@ -3370,7 +3325,7 @@ export class tools extends plugin {
         const pollRequest = async () => {
             try {
                 const pollUrl = `${autoSelectNeteaseApi}/login/qr/check?key=${unikey}&timestamp=${Date.now()}`;
-                const res = await axios.get(pollUrl, { headers: { "User-Agent": COMMON_USER_AGENT } });
+                const res = await http.get(pollUrl, { headers: { "User-Agent": COMMON_USER_AGENT } });
 
                 if (res.data.code == '800') {
                     e.reply("二维码过期，请重新获取");
@@ -3429,12 +3384,12 @@ export class tools extends plugin {
             }
             // 获取登录key
             const keyUrl = `${autoSelectNeteaseApi}/login/qr/key`;
-            const keyResponse = await axios.get(keyUrl, { headers: { "User-Agent": COMMON_USER_AGENT } });
+            const keyResponse = await http.get(keyUrl, { headers: { "User-Agent": COMMON_USER_AGENT } });
             const unikey = keyResponse.data.data.unikey;
 
             // 获取登录二维码
             const qrUrl = `${autoSelectNeteaseApi}/login/qr/create?key=${unikey}&qrimg=true`;
-            const qrResponse = await axios.get(qrUrl, { headers: { "User-Agent": COMMON_USER_AGENT } });
+            const qrResponse = await http.get(qrUrl, { headers: { "User-Agent": COMMON_USER_AGENT } });
 
             await mkdirIfNotExists(this.defaultPath);
             const saveCodePath = `${this.defaultPath}NeteaseQrcode.png`;
@@ -3596,11 +3551,28 @@ export class tools extends plugin {
         }
         let message =
             e.msg === undefined ? e.message.shift().data.replaceAll("\\", "") : e.msg.trim();
+        // 音乐卡片里可能已经带了歌名、歌手、封面和直链，接口失败时可直接兜底
+        let cardTitle = "";
+        let cardDesc = "";
+        let cardCover = "";
+        let cardMusicUrl = "";
+        try {
+            const card = JSON.parse(message);
+            const music = card?.meta?.music || card?.meta?.news;
+            if (music) {
+                cardTitle = music.title || "";
+                cardDesc = music.desc || "";
+                cardCover = music.preview || "";
+                cardMusicUrl = music.musicUrl || "";
+            }
+        } catch {
+            // 普通链接文本，不是 JSON 卡片
+        }
         // 处理短号，此时会变成y.music.163.com
         if (message.includes("163cn.tv")) {
             message = /(http:|https:)\/\/163cn\.tv\/([a-zA-Z0-9]+)/.exec(message)?.[0];
             // logger.info(message)
-            message = await axios.head(message).then((resp) => {
+            message = await http.head(message).then((resp) => {
                 return resp.request.res.responseUrl;
             });
         }
@@ -3627,7 +3599,7 @@ export class tools extends plugin {
             /(?<!user)id=(\d+)/.exec(message)?.[1];
         // 如果没有下载地址跳出if
         if (_.isEmpty(id)) {
-            e.reply(`识别：网易云音乐，解析失败！`);
+            this.replyParseFailed(e, "未找到网易云音乐 ID");
             logger.error("[R插件][网易云解析] 没有找到id，无法进行下一步！");
             return;
         }
@@ -3642,23 +3614,24 @@ export class tools extends plugin {
             // 自动选择 API
             autoSelectNeteaseApi = isOversea ? NETEASE_SONG_DOWNLOAD : NETEASE_API_CN;
         }
-        // 检测ck可用性
+        // 检测ck可用性；网络异常按未登录处理，继续走聚合/临时接口
         const statusUrl = autoSelectNeteaseApi + '/login/status';
-        const isCkExpired = await axios.get(statusUrl, {
-            headers: {
-                "User-Agent": COMMON_USER_AGENT,
-                "Cookie": this.neteaseCookie
-            },
-        }).then(res => {
-            const userInfo = res.data.data.profile;
-            if (userInfo) {
-                logger.info('[R插件][netease]ck活着，使用ck进行高音质下载');
-                return true;
-            } else {
-                logger.info('[R插件][netease]ck失效，将启用临时接口下载');
-                return false;
-            }
-        });
+        let isCkAlive = false;
+        try {
+            const statusResp = await http.get(statusUrl, {
+                headers: {
+                    "User-Agent": COMMON_USER_AGENT,
+                    "Cookie": this.neteaseCookie
+                },
+                timeout: 10000,
+            });
+            isCkAlive = !!statusResp.data?.data?.profile;
+            logger.info(isCkAlive
+                ? '[R插件][netease] ck活着，使用ck进行高音质下载'
+                : '[R插件][netease] ck失效，将启用临时接口下载');
+        } catch (err) {
+            logger.warn(`[R插件][netease] Cookie 状态检查失败：${err.message}，按未登录处理`);
+        }
         // mv截断
         if (/mv\?/.test(message)) {
             const AUTO_NETEASE_MV_DETAIL = autoSelectNeteaseApi + "/mv/detail?mvid={}";
@@ -3667,13 +3640,13 @@ export class tools extends plugin {
             // logger.info(AUTO_NETEASE_MV_DETAIL.replace("{}", id));
             // logger.info(AUTO_NETEASE_MV_URL.replace("{}", id));
             const [mvDetailData, mvUrlData] = await Promise.all([
-                axios.get(AUTO_NETEASE_MV_DETAIL.replace("{}", id), {
+                http.get(AUTO_NETEASE_MV_DETAIL.replace("{}", id), {
                     headers: {
                         "User-Agent": COMMON_USER_AGENT,
                         "Cookie": this.neteaseCookie
                     }
                 }),
-                axios.get(AUTO_NETEASE_MV_URL.replace("{}", id), {
+                http.get(AUTO_NETEASE_MV_URL.replace("{}", id), {
                     headers: {
                         "User-Agent": COMMON_USER_AGENT,
                         "Cookie": this.neteaseCookie
@@ -3692,14 +3665,14 @@ export class tools extends plugin {
         // 播客截断
         if (/\/program\?|\/dj\?/.test(message)) {
             const AUTO_NETEASE_PROGRAM_DETAIL = autoSelectNeteaseApi + "/dj/program/detail?id={}";
-            const programDetail = await axios.get(AUTO_NETEASE_PROGRAM_DETAIL.replace("{}", id), {
+            const programDetail = await http.get(AUTO_NETEASE_PROGRAM_DETAIL.replace("{}", id), {
                 headers: {
                     "User-Agent": COMMON_USER_AGENT,
                     "Cookie": this.neteaseCookie
                 }
             }).then(res => res.data.program);
             if (!programDetail) {
-                e.reply(`识别：网易云播客，解析失败！`);
+                this.replyParseFailed(e, "网易云播客解析失败");
                 logger.error("[R插件][网易云解析] 没有找到id，无法进行下一步！");
                 return true;
             }
@@ -3707,7 +3680,7 @@ export class tools extends plugin {
             const songId = mainSong.id;
             const AUTO_NETEASE_SONG_DOWNLOAD = autoSelectNeteaseApi + "/song/url/v1?id={}&level=" + this.neteaseCloudAudioQuality;
             const downloadUrl = AUTO_NETEASE_SONG_DOWNLOAD.replace("{}", songId);
-            const resp = await axios.get(downloadUrl, {
+            const resp = await http.get(downloadUrl, {
                 headers: {
                     "User-Agent": COMMON_USER_AGENT,
                     "Cookie": this.neteaseCookie
@@ -3731,18 +3704,12 @@ export class tools extends plugin {
             // 动态判断后缀名
             let musicExt = resp.data.data?.[0]?.type;
             // 下载音乐
-            downloadAudio(url, this.getCurDownloadPath(e), title, 'follow', musicExt).then(async path => {
-                // 发送群文件
-                await this.uploadGroupFile(e, path);
-                // 发送语音
-                if (musicExt != 'mp4' && this.isSendVocal) {
-                    await e.reply(segment.record(path));
-                }
-                // 删除文件
-                await checkAndRemoveFile(path);
-            }).catch(err => {
-                logger.error(`下载音乐失败，错误信息为: ${err}`);
-            });
+            await this.downloadAndSendMusic(e, url, title, musicExt);
+            return true;
+        }
+        // 无有效登录时，优先使用卡片自带的直链，避免继续请求网易云接口
+        if (!isCkAlive && cardMusicUrl) {
+            await this.sendNeteaseCardMusic(e, cardTitle, cardDesc, cardCover, cardMusicUrl);
             return true;
         }
         const songWikiUrl = autoSelectNeteaseApi + '/song/wiki/summary?id=' + id;
@@ -3753,11 +3720,12 @@ export class tools extends plugin {
         const downloadUrl = AUTO_NETEASE_SONG_DOWNLOAD.replace("{}", id);
         const detailUrl = AUTO_NETEASE_SONG_DETAIL.replace("{}", id);
         // 请求netease数据
-        axios.get(downloadUrl, {
+        http.get(downloadUrl, {
             headers: {
                 "User-Agent": COMMON_USER_AGENT,
                 "Cookie": this.neteaseCookie
             },
+            timeout: 20000,
         }).then(async resp => {
             // 国内解决方案，替换API后这里也需要修改
 
@@ -3789,7 +3757,7 @@ export class tools extends plugin {
             const AudioLevel = translateToChinese(resp.data.data?.[0]?.level);
             const AudioSize = bytesToMB(resp.data.data?.[0]?.size);
             // 获取歌曲信息
-            let { songName, artistName } = await axios.get(detailUrl).then(res => {
+            let { songName, artistName } = await http.get(detailUrl, { timeout: 10000 }).then(res => {
                 const song = res.data.songs[0];
                 return {
                     songName: cleanFilename(song?.name),
@@ -3798,13 +3766,13 @@ export class tools extends plugin {
             });
             let title = artistName + '-' + songName;
             // 获取歌曲封面
-            let coverUrl = await axios.get(detailUrl).then(res => {
+            let coverUrl = await http.get(detailUrl, { timeout: 10000 }).then(res => {
                 const song = res.data.songs[0];
                 return song?.al?.picUrl;
             });
             let typelist = [];
             // 歌曲百科API
-            await axios.get(songWikiUrl, {
+            await http.get(songWikiUrl, {
                 headers: {
                     "User-Agent": COMMON_USER_AGENT,
                     // "Cookie": this.neteaseCookie
@@ -3842,8 +3810,11 @@ export class tools extends plugin {
                 'musicType': typelist
             };
             // 一般这个情况是VIP歌曲 (如果没有url或者是国内,公用接口暂时不可用，必须自建并且ck可用状态才能进行高质量解析)
-            if (!isCkExpired || url == null) {
-                url = await this.musicTempApi(e, title, "网易云音乐", musicInfo);
+            let tempAudioType = "";
+            if (!isCkAlive || url == null) {
+                const tempResult = await this.musicTempApi(e, title, "网易云音乐", musicInfo);
+                url = tempResult.url;
+                tempAudioType = tempResult.audioType;
             } else {
                 // 拥有ck，并且有效，直接进行解析
                 let audioInfo = AudioLevel;
@@ -3856,26 +3827,123 @@ export class tools extends plugin {
                 // e.reply([segment.image(coverUrl), `${this.identifyPrefix}识别：网易云音乐，${title}\n当前下载音质: ${audioInfo}\n预估大小: ${AudioSize}MB`]);
             }
             // 动态判断后缀名
-            let musicExt = resp.data.data?.[0]?.type;
+            let musicExt = tempAudioType || resp.data.data?.[0]?.type;
             // 下载音乐
-            downloadAudio(url, this.getCurDownloadPath(e), title, 'follow', musicExt).then(async path => {
-                // 发送群文件
-                await this.uploadGroupFile(e, path);
-                // 发送语音
-                if (musicExt != 'mp4' && this.isSendVocal) {
-                    await e.reply(segment.record(path));
+            await this.downloadAndSendMusic(e, url, title, musicExt);
+        }).catch(async err => {
+            logger.warn(`[R插件][netease] 主接口失败：${err.message}，尝试卡片直链或聚合接口`);
+            try {
+                if (cardMusicUrl) {
+                    await this.sendNeteaseCardMusic(e, cardTitle, cardDesc, cardCover, cardMusicUrl);
+                    return;
                 }
-                // 删除文件
-                await checkAndRemoveFile(path);
-            }).catch(err => {
-                logger.error(`下载音乐失败，错误信息为: ${err}`);
-            });
+                const fallbackKeyword = [cardTitle, cardDesc].filter(Boolean).join(" ").trim()
+                    || message.split(/https?:\/\//)[0].trim()
+                    || "网易云音乐";
+                const tempResult = await this.musicTempApi(e, fallbackKeyword, "网易云音乐", {
+                    cover: cardCover || "def",
+                    songName: cardTitle || "",
+                    singerName: cardDesc || "",
+                    size: "",
+                    musicType: [],
+                });
+                if (!tempResult?.url) {
+                    this.replyParseFailed(e, "网易云兜底解析失败");
+                    return;
+                }
+                await this.downloadAndSendMusic(e, tempResult.url, fallbackKeyword, tempResult.audioType || "mp3");
+            } catch (fallbackErr) {
+                logger.error(`[R插件][netease] 兜底解析失败：${fallbackErr.message}`);
+                this.replyParseFailed(e, "网易云兜底解析失败");
+            }
         });
         return true;
     }
 
+    /**
+     * 使用音乐卡片信息发送网易云音乐
+     * @param e 消息事件
+     * @param title 歌名
+     * @param desc 歌手
+     * @param cover 封面
+     * @param audioUrl 卡片音频直链
+     */
+    async sendNeteaseCardMusic(e, title, desc, cover, audioUrl) {
+        const info = {
+            cover: cover || "def",
+            songName: title || "网易云音乐",
+            singerName: desc || "",
+            size: "分享卡片",
+            musicType: ["网易云音乐"],
+        };
+        const data = await new NeteaseMusicInfo(e).getData(info);
+        await e.reply(await puppeteer.screenshot("neteaseMusicInfo", data));
+        await this.downloadAndSendMusic(e, audioUrl, title || "网易云音乐", "mp3");
+    }
+
+    /**
+     * 发送本地音乐文件，顺序统一为群文件后语音
+     * @param e 消息事件
+     * @param filePath 本地音频路径
+     * @param audioType 音频扩展名
+     */
+    async sendMusicFile(e, filePath, audioType = "mp3") {
+        const ext = audioType || "mp3";
+        try {
+            await this.uploadGroupFile(e, filePath);
+            if (ext !== "mp4" && this.isSendVocal) {
+                await e.reply(segment.record(filePath));
+            }
+        } finally {
+            await checkAndRemoveFile(filePath);
+        }
+    }
+
+    /**
+     * 下载音乐并发送群文件/语音
+     * @param e 消息事件
+     * @param url 音频地址
+     * @param title 文件名
+     * @param audioType 音频扩展名
+     */
+    async downloadAndSendMusic(e, url, title, audioType = "mp3") {
+        const ext = audioType || "mp3";
+        await downloadAudio(url, this.getCurDownloadPath(e), title, 'follow', ext)
+            .then(filePath => this.sendMusicFile(e, filePath, ext))
+            .catch(err => {
+                logger.error(`下载音乐失败，错误信息为: ${err}`);
+            });
+    }
+
     // 临时接口
     async musicTempApi(e, title, musicType, musicInfo = {}) {
+        // 优先尝试 music-plugin 的聚合接口
+        const aggregateSourceMap = {
+            "网易云音乐": "netease",
+            "QQ音乐": "qq",
+            "酷狗音乐": "kugou",
+            "汽水音乐": "qq",
+            "Apple Music": "qq",
+            "Spotify": "qq",
+        };
+        const aggregateKeyword = musicInfo.songName
+            ? `${musicInfo.songName} ${musicInfo.singerName || ""}`.trim()
+            : title;
+        const aggregateSong = await searchAggregateMusic(aggregateKeyword, aggregateSourceMap[musicType] || "qq");
+        if (aggregateSong?.audio) {
+            const cardInfo = {
+                cover: aggregateSong.cover || musicInfo.cover || "def",
+                songName: aggregateSong.title || musicInfo.songName || title,
+                singerName: aggregateSong.artist || musicInfo.singerName || "",
+                size: "聚合音源",
+                musicType: [aggregateSong.sourceName || "音乐聚合"],
+            };
+            const data = await new NeteaseMusicInfo(e).getData(cardInfo);
+            const img = await puppeteer.screenshot("neteaseMusicInfo", data);
+            await e.reply(img);
+            return { url: aggregateSong.audio, audioType: getAudioTypeFromUrl(aggregateSong.audio) };
+        }
+
         let musicReqApi = NETEASE_TEMP_API;
         if (musicType === "QQ音乐") {
             musicReqApi = QQ_MUSIC_TEMP_API;
@@ -3883,7 +3951,7 @@ export class tools extends plugin {
             musicReqApi = QISHUI_MUSIC_TEMP_API;
         }
         // 临时接口，title经过变换后搜索到的音乐质量提升
-        const vipMusicData = await axios.get(musicReqApi.replace("{}", title.replace("-", " ")), {
+        const vipMusicData = await http.get(musicReqApi.replace("{}", title.replace("-", " ")), {
             headers: {
                 "User-Agent": COMMON_USER_AGENT,
             },
@@ -3914,7 +3982,7 @@ export class tools extends plugin {
             await e.reply(img);
         }
         // await e.reply([segment.image(cover), `${this.identifyPrefix}识别：${musicType}，${messageTitle}`]);
-        return url;
+        return { url, audioType: "" };
     }
 
     // 微博解析
@@ -3939,7 +4007,7 @@ export class tools extends plugin {
         }
 
         if (!weiboId) {
-            e.reply("解析失败：无法获取到微博ID");
+            this.replyParseFailed(e, "未获取到微博 ID");
             return;
         }
         const id = weiboId.split("/")[1] || weiboId;
@@ -3949,7 +4017,7 @@ export class tools extends plugin {
         try {
             const wbData = await getWeiboData(id, this.weiboCookie);
             if (!wbData) {
-                e.reply(useCookie ? "微博解析失败：无法获取数据" : "微博解析失败：无法获取数据，可尝试设置Cookie");
+                this.replyParseFailed(e, "未获取到微博数据");
                 return true;
             }
 
@@ -4041,7 +4109,7 @@ export class tools extends plugin {
             }
         } catch (err) {
             logger.error("[R插件][微博] 错误:", err);
-            e.reply("微博解析失败");
+            this.replyParseFailed(e, "微博解析失败");
         }
         return true;
     }
@@ -4164,7 +4232,7 @@ export class tools extends plugin {
                         const fileName = `kuaishou_img_${index}.jpg`;
                         const filePath = `${downloadPath}/${fileName}`;
 
-                        const response = await axios({
+                        const response = await http({
                             method: 'get',
                             url: imageUrl,
                             responseType: 'stream'
@@ -4216,10 +4284,11 @@ export class tools extends plugin {
                 }
             } else {
                 logger.debug(`[R插件][General Adapter Debug] No images or video found for ${adapter.name}. Replying with failure message.`);
-                e.reply("解析失败：无法获取到资源");
+                this.replyParseFailed(e, "通用解析未获取到资源");
             }
         } catch (err) {
             logger.error("解析失败 ", err);
+            this.replyParseFailed(e, "通用解析失败");
             return true;
         }
         return true;
@@ -4235,7 +4304,7 @@ export class tools extends plugin {
         const timeRange = ytbFormatTime(this.youtubeClipTime);
         const isOversea = await this.isOverseasServer();
         if (!isOversea && !(await testProxy(this.proxyAddr, this.proxyPort))) {
-            e.reply("检测到没有梯子，无法解析油管");
+            this.replyParseFailed(e, "未检测到代理，无法解析 YouTube");
             return false;
         }
         try {
@@ -4292,10 +4361,8 @@ export class tools extends plugin {
                     await replyWithRetry(e, Bot, musicMsg);
                     await ytDlpHelper(path, url, isOversea, this.myProxy, this.videoDownloadConcurrency, 'youtube', true, graphics, timeRange, this.youtubeCookiePath, this.videoCodec);
                     const fullAudioPath = `${path}/${audioFilename}`;
-                    if (this.isSendVocal) {
-                        await e.reply(segment.record(fullAudioPath));
-                    }
-                    await this.uploadGroupFile(e, fullAudioPath);
+                    const audioType = audioFilename.includes(".") ? audioFilename.split(".").pop() : "mp3";
+                    await this.sendMusicFile(e, fullAudioPath, audioType);
                     return;
                 }
 
@@ -4328,7 +4395,8 @@ export class tools extends plugin {
             }
         } catch (error) {
             logger.error(error);
-            throw error; // Rethrow the error so it can be handled by the caller
+            this.replyParseFailed(e, "YouTube 解析失败");
+            return true;
         }
         return true;
     }
@@ -4410,6 +4478,9 @@ export class tools extends plugin {
                     }
                 }
             }
+        }).catch(err => {
+            logger.error(`[R插件][米游社] 解析失败: ${err.message}`);
+            this.replyParseFailed(e, "米游社解析失败");
         });
     }
 
@@ -4434,14 +4505,14 @@ export class tools extends plugin {
         try {
             const idMatch = url.match(/id=(.*)&spid/);
             if (!idMatch || idMatch.length !== 2) {
-                e.reply("识别：微视，但无法完整检测到视频ID");
+                this.replyParseFailed(e, "未检测到微视视频 ID");
                 // 打个日志 方便后面出bug知道位置
                 logger.error("[R插件][微视] 无法检测到ID，逻辑大概问题在正则表达式");
                 return true;
             }
 
             const feedId = idMatch[1];
-            const response = await axios.get(WEISHI_VIDEO_INFO.replace("{}", feedId), {
+            const response = await http.get(WEISHI_VIDEO_INFO.replace("{}", feedId), {
                 headers: {
                     "User-Agent": COMMON_USER_AGENT,
                 }
@@ -4461,6 +4532,7 @@ export class tools extends plugin {
             });
         } catch (err) {
             logger.error(err);
+            this.replyParseFailed(e, "微视解析失败");
             return true;
         }
         return true;
@@ -4476,7 +4548,7 @@ export class tools extends plugin {
         let msg = e.msg === undefined ? e.message.shift().data.replaceAll("\\", "") : e.msg.trim();
         const url = /(?:https?:\/\/)?(share|share.xiaochuankeji)\.cn\/[A-Za-z\d._?%&+\-=\/#]*/.exec(msg)[0];
         try {
-            const response = await axios.get(url, {
+            const response = await http.get(url, {
                 headers: {
                     "User-Agent": COMMON_USER_AGENT,
                 }
@@ -4537,7 +4609,7 @@ export class tools extends plugin {
             }
         } catch (error) {
             logger.error(error);
-            throw error; // Rethrow the error so it can be handled by the caller
+            this.replyParseFailed(e, "最右解析失败");
         }
     }
 
@@ -4559,55 +4631,72 @@ export class tools extends plugin {
         // 检测是否存在框架
         const isExistFreyr = await checkToolInCurEnv("freyr");
         if (!isExistFreyr) {
-            e.reply(`检测到没有${freyrName}需要的环境，无法解析！${HELP_DOC}`);
+            this.replyParseFailed(e, `未检测到 ${freyrName} 需要的 freyr 环境`);
             return;
         }
         // 执行命令
-        const result = await execSync(`freyr -d ${currentWorkingDirectory + "/am/"} get ${message}`);
+        let result;
+        try {
+            result = await execSync(`freyr -d ${currentWorkingDirectory + "/am/"} get ${message}`);
+        } catch (err) {
+            logger.error(`[R插件][freyr] 执行失败: ${err.message}`);
+            this.replyParseFailed(e, `${freyrName} 解析失败`);
+            return true;
+        }
         logger.info(result.toString());
         // 获取信息
         let { title, album, artist } = await this.parseFreyrLog(result.toString());
         // 兜底策略
         if (freyrName === "Apple Music" && (title === "N/A" || album === "N/A" || artist === "N/A")) {
-            const data = await axios.get(`https://api.fabdl.com/apple-music/get?url=${message}`, {
-                headers: {
-                    "User-Agent": COMMON_USER_AGENT,
-                    "Referer": "https://apple-music-downloader.com/",
-                    "Origin": "https://apple-music-downloader.com",
-                    "Accept": "application/json, text/plain, */*",
-                },
-            });
-            const { name, artists } = data.data.result;
-            title = name;
-            artist = artists;
+            try {
+                const data = await http.get(`https://api.fabdl.com/apple-music/get?url=${message}`, {
+                    headers: {
+                        "User-Agent": COMMON_USER_AGENT,
+                        "Referer": "https://apple-music-downloader.com/",
+                        "Origin": "https://apple-music-downloader.com",
+                        "Accept": "application/json, text/plain, */*",
+                    },
+                });
+                const { name, artists } = data.data.result;
+                title = name;
+                artist = artists;
+            } catch (err) {
+                logger.error(`[R插件][Apple Music] 信息获取失败: ${err.message}`);
+                this.replyParseFailed(e, "Apple Music 信息获取失败");
+                return true;
+            }
         }
         // 判断是否是海外服务器
         const isOversea = await this.isOverseasServer();
         // 国内服务器解决方案
         if (!isOversea) {
             // 临时接口
-            const url = await this.musicTempApi(e, `${title} ${artist}`, freyrName);
+            let tempResult = null;
+            try {
+                tempResult = await this.musicTempApi(e, `${title} ${artist}`, freyrName);
+            } catch (err) {
+                logger.error(`[R插件][${freyrName}] 临时接口失败: ${err.message}`);
+            }
+            if (!tempResult?.url) {
+                this.replyParseFailed(e, `${freyrName} 未获取到音源`);
+                return true;
+            }
             // 下载音乐
-            downloadAudio(url, this.getCurDownloadPath(e), title, 'follow').then(async path => {
-                // 发送语音
-                if (this.isSendVocal) {
-                    await e.reply(segment.record(path));
-                }
-                // 判断是不是icqq
-                await this.uploadGroupFile(e, path);
-                await checkAndRemoveFile(path);
-            }).catch(err => {
-                logger.error(`下载音乐失败，错误信息为: ${err.message}`);
-            });
+            await this.downloadAndSendMusic(e, tempResult.url, title, tempResult.audioType || "mp3");
         } else {
-            // freyr 逻辑
-            e.reply(`${this.identifyPrefix}识别：${freyrName}，${title}--${artist}`);
-            // 检查目录是否存在
-            const musicPath = currentWorkingDirectory + "/am/" + artist + "/" + album;
-            // 找到音频文件
-            const mediaFiles = await getMediaFilesAndOthers(musicPath);
-            for (let other of mediaFiles.others) {
-                await this.uploadGroupFile(e, `${musicPath}/${other}`);
+            try {
+                // freyr 逻辑
+                e.reply(`${this.identifyPrefix}识别：${freyrName}，${title}--${artist}`);
+                // 检查目录是否存在
+                const musicPath = currentWorkingDirectory + "/am/" + artist + "/" + album;
+                // 找到音频文件
+                const mediaFiles = await getMediaFilesAndOthers(musicPath);
+                for (let other of mediaFiles.others) {
+                    await this.uploadGroupFile(e, `${musicPath}/${other}`);
+                }
+            } catch (err) {
+                logger.error(`[R插件][${freyrName}] 发送文件失败: ${err.message}`);
+                this.replyParseFailed(e, `${freyrName} 解析失败`);
             }
         }
         return true;
@@ -4631,197 +4720,6 @@ export class tools extends plugin {
         return { title, album, artist };
     }
 
-    /**
-     * 链接总结 - 元宝模式
-     * 走腾讯元宝 Web 端对话接口让元宝抓取并总结链接
-     * 与视频号解析共用 weixinChannelYuanbaoCookie（同一套元宝 Cookie）
-     * 解析流程：新建会话 → 初始化模型 → 对话总结 → 删除会话（一次性）
-     *
-     * 超时策略：
-     *   1. 立即回复"正在解析"提示（避免用户等待无反馈）
-     *   2. SSE 流接收超时由 chatSummarize 内部控制（默认 120 秒）
-     *   3. 元宝失败时自动回退到通用模式（若已配置自配 AI），否则提示用户
-     *
-     * @param e 消息事件
-     * @param {string} summaryLink 待总结链接
-     * @param {string} name 识别平台名（如"微信文章"）
-     * @returns {Promise<boolean>}
-     */
-    async linkShareSummaryByYuanbao(e, summaryLink, name = '网页总结') {
-        // 校验 Cookie
-        const toolsConfig = config.getConfig("tools");
-        const cookie = toolsConfig.weixinChannelYuanbaoCookie || this.weixinChannelYuanbaoCookie;
-        if (!cookie) {
-            // 未配元宝 Cookie：若已配自配 AI，自动回退通用模式（与调用失败回退策略一致）
-            if (!_.isEmpty(this.aiApiKey)) {
-                e.reply(`${this.identifyPrefix}识别：${name}（元宝模式）未配置腾讯元宝 Cookie，正在自动回退到通用模式（${this.aiModel}）...`, true);
-                logger.mark(`[R插件][链接总结][元宝模式] 未配元宝 Cookie，回退到通用模式`);
-                return await this._generalLinkShareSummary(e, summaryLink, name);
-            }
-            // 既没元宝 Cookie 也没自配 AI，只能提示用户
-            e.reply(`${this.identifyPrefix}识别：${name}（元宝模式）\n⚠️ 未配置腾讯元宝 Cookie，请联系管理员私聊发送 #设置视频号Cookie 进行设置`);
-            return true;
-        }
-
-        // 立即回复"正在解析"提示，避免元宝对话较慢时用户无反馈
-        await e.reply(`${this.identifyPrefix}识别：${name}（元宝模式），正在调用腾讯元宝抓取并总结，预计 30-60 秒，请稍等...`, true);
-        logger.info(`[R插件][链接总结][元宝模式] 开始解析: ${summaryLink}`);
-
-        try {
-            const isWeixinArticle = /mp\.weixin\.qq\.com/i.test(summaryLink);
-            // 运行时读取模型，避免构造时缓存导致锅巴切换不生效
-            const yuanbaoModel = toolsConfig.linkSummaryYuanbaoModel
-                || this.linkSummaryYuanbaoModel
-                || 'hunyuan_gpt_175B_0404';
-            const yuanbaoOptions = {
-                timeout: 120000,
-                model: yuanbaoModel,
-            };
-            logger.info(`[R插件][链接总结][元宝模式] 使用模型: ${yuanbaoModel}`);
-            const summary = isWeixinArticle
-                ? await summarizeLinkByYuanbao(summaryLink, cookie, yuanbaoOptions)
-                : await summarizeContentByYuanbao(await llmRead(summaryLink), cookie, yuanbaoOptions);
-
-            // 元宝返回的总结文本可能较长，使用合并转发发送
-            // 头部标注「腾讯元宝」解析方式，让用户清楚是哪种模式产出的
-            const stats = estimateReadingTime(summary);
-            const titleMatch = summary.match(/(Title|标题)([:：])\s*(.*?)\n/)?.[3] || summary.match(/(Title|标题)([:：])\s*(.*)/)?.[3];
-            e.reply(`《${titleMatch || '未知标题'}》 预计阅读时间: ${stats.minutes} 分钟，总字数: ${stats.words}`);
-            const modelLabel = yuanbaoModel === 'deep_seek_v3' ? 'DeepSeek V3' : '混元 175B';
-            const Msg = await Bot.makeForwardMsg(textArrayToMakeForward(e, [
-                `「R插件 x 腾讯元宝（${modelLabel}）」联合为您总结内容：`,
-                summary,
-            ]));
-            await replyWithRetry(e, Bot, Msg);
-            logger.info(`[R插件][链接总结][元宝模式] 解析完成，总结长度: ${summary.length}`);
-            return true;
-        } catch (err) {
-            logger.error(`[R插件][链接总结][元宝模式] 解析失败: ${err.message}`);
-            // 自动回退到通用模式（若已配置自配 AI 接口）
-            if (!_.isEmpty(this.aiApiKey)) {
-                e.reply(`${this.identifyPrefix}识别：${name}（元宝模式）解析失败，正在自动回退到通用模式（${this.aiModel}）...`, true);
-                logger.mark(`[R插件][链接总结][元宝模式] 自动回退到通用模式`);
-                // 注意：直接调用 linkShareSummary 会再次触发元宝分流死循环，
-                // 所以这里手动复用内部通用总结逻辑（不经过 linkShareSummary 入口）
-                return await this._generalLinkShareSummary(e, summaryLink, name);
-            }
-            // 未配置自配 AI，无法回退，直接报错
-            e.reply(`${this.identifyPrefix}识别：${name}（元宝模式）解析失败：${err.message}\n\n未配置自配 AI 接口，无法自动回退。可尝试：\n1. 检查元宝 Cookie 是否失效（#设置视频号Cookie）\n2. 在锅巴配置中切换回通用模式`);
-            return true;
-        }
-    }
-
-    /**
-     * 链接总结 - 通用模式（内部复用方法，供元宝模式回退调用）
-     * 与 linkShareSummary 中的通用逻辑保持一致，但不经过入口分流，避免回退死循环
-     * @param e 消息事件
-     * @param {string} summaryLink 待总结链接
-     * @param {string} name 识别平台名
-     * @returns {Promise<boolean>}
-     */
-    async _generalLinkShareSummary(e, summaryLink, name = '网页总结') {
-        const builder = await new OpenaiBuilder()
-            .setBaseURL(this.aiBaseURL)
-            .setApiKey(this.aiApiKey)
-            .setModel(this.aiModel)
-            .setPrompt(SUMMARY_PROMPT);
-        await builder.build();
-
-        e.reply(`${this.identifyPrefix}识别：${name}（通用模式），正在为您总结，请稍等...`, true);
-
-        let messages = [{ role: "user", content: summaryLink }];
-
-        // 兜底策略：检测模型是否支持 tool_calls
-        if (!this.aiModel.includes("kimi") && !this.aiModel.includes("moonshot")) {
-            try {
-                const crawled_content = await llmRead(summaryLink);
-                messages = [
-                    { role: "user", content: `这是网页链接: ${summaryLink}` },
-                    { role: "assistant", content: `好的，我已经爬取了网页内容，内容如下：\n${crawled_content}` },
-                    { role: "user", content: "请根据以上内容进行总结。" }
-                ];
-                const response = await builder.chat(messages);
-                const { ans: kimiAns, model } = response;
-                const stats = estimateReadingTime(kimiAns);
-                const titleMatch = kimiAns.match(/(Title|标题)([:：])\s*(.*)/)?.[3];
-                e.reply(`《${titleMatch || '未知标题'}》 预计阅读时间: ${stats.minutes} 分钟，总字数: ${stats.words}`);
-                const Msg = await Bot.makeForwardMsg(textArrayToMakeForward(e, [`「R插件 x ${model}（通用模式）」联合为您总结内容：`, kimiAns]));
-                await replyWithRetry(e, Bot, Msg);
-            } catch (error) {
-                e.reply(`通用模式总结失败: ${error.message}`);
-            }
-            return true;
-        }
-
-        try {
-            for (let i = 0; i < 5; i++) {
-                const response = await builder.chat(messages, [CRAWL_TOOL]);
-                if (response.tool_calls) {
-                    const tool_calls = response.tool_calls;
-                    messages.push({ role: 'assistant', content: null, tool_calls });
-                    for (const tool_call of tool_calls) {
-                        if (tool_call.function.name === 'crawl') {
-                            try {
-                                const args = JSON.parse(tool_call.function.arguments);
-                                const crawled_content = await llmRead(args.url);
-                                messages.push({ role: 'tool', tool_call_id: tool_call.id, name: 'crawl', content: crawled_content });
-                            } catch (error) {
-                                messages.push({ role: 'tool', tool_call_id: tool_call.id, name: 'crawl', content: `爬取错误: ${error.message}` });
-                            }
-                        }
-                    }
-                } else {
-                    const { ans: kimiAns, model } = response;
-                    const stats = estimateReadingTime(kimiAns);
-                    const titleMatch = kimiAns.match(/(Title|标题)([:：])\s*(.*?)\n/)?.[3];
-                    e.reply(`《${titleMatch || '未知标题'}》 预计阅读时间: ${stats.minutes} 分钟，总字数: ${stats.words}`);
-                    const Msg = await Bot.makeForwardMsg(textArrayToMakeForward(e, [`「R插件 x ${model}（通用模式）」联合为您总结内容：`, kimiAns]));
-                    await replyWithRetry(e, Bot, Msg);
-                    return true;
-                }
-            }
-            e.reply("通用模式处理超出限制，请重试");
-        } catch (error) {
-            logger.error(`[R插件][链接总结][通用模式] 失败: ${error.message}`);
-            e.reply(`通用模式总结失败: ${error.message}`);
-        }
-        return true;
-    }
-
-    // 链接总结
-    async linkShareSummary(e) {
-        if (!(await this.isEnableResolve(RESOLVE_CONTROLLER_NAME_ENUM.linkShareSummary))) {
-            logger.info(`[R插件][全局解析控制] ${RESOLVE_CONTROLLER_NAME_ENUM.linkShareSummary} 已拦截`);
-            return false;
-        }
-
-        let name, summaryLink;
-
-        if (e.msg.startsWith("#总结一下")) {
-            name = "网页总结";
-            summaryLink = e.msg.replace(/^#总结一下\s*/, "").trim();
-        } else {
-            ({ name, summaryLink } = contentEstimator(e.msg));
-        }
-
-        // 元宝模式分流：配置为 yuanbao 时，整个链接总结优先走元宝
-        // 元宝模式不需要配置自配 AI（aiApiKey），故需在此分流前判断，避免被下面的 aiApiKey 校验拦截
-        // 注意：运行时读取 config，避免使用构造时缓存的 stale 值，让配置更新立即生效
-        const toolsConfig = config.getConfig("tools");
-        const linkSummaryResolveMode = toolsConfig.linkSummaryResolveMode || this.linkSummaryResolveMode || 'general';
-        if (linkSummaryResolveMode === 'yuanbao' && summaryLink) {
-            return await this.linkShareSummaryByYuanbao(e, summaryLink, name);
-        }
-
-        // 判断是否有总结的条件
-        if (_.isEmpty(this.aiApiKey)) {
-            e.reply(`未配置 AI 接口，无法为您总结内容！${HELP_DOC}`);
-            return false;
-        }
-
-        return await this._generalLinkShareSummary(e, summaryLink, name);
-    }
-
     // q q m u s i c 解析
     async qqMusic(e) {
         // 切面判断是否需要解析
@@ -4836,6 +4734,7 @@ export class tools extends plugin {
         let cardTitle = "";
         let cardDesc = "";
         let cardCover = "";
+        let cardMusicUrl = "";
 
         // 如果是 JSON 卡片消息，尝试提取 jumpUrl 与标题
         try {
@@ -4849,9 +4748,10 @@ export class tools extends plugin {
                     logger.info(`[R插件][qqMusic] 从卡片消息中提取到URL: ${url}`);
                 }
                 // 标题兜底：prompt + "-" + desc（参考原拼接逻辑）
-                cardTitle = news?.title ?? music?.title;
-                cardDesc = news?.desc ?? music?.desc;
+                cardTitle = news?.title ?? music?.title ?? "";
+                cardDesc = news?.desc ?? music?.desc ?? "";
                 cardCover = String(news?.preview ?? music?.preview ?? "").replace(/^http:\/\//i, "https://");
+                cardMusicUrl = String(music?.musicUrl ?? "");
             }
         } catch (err) {
             // 解析失败，保持原URL
@@ -4867,14 +4767,18 @@ export class tools extends plugin {
         // 判断是否为 http(s) 链接
         const isLink = /^https?:\/\//i.test(url);
 
+        // 卡片 desc 可能是「电台/作者1/作者2」，搜索只用第一个作者，显示保留完整名单
+        const cardArtist = String(cardDesc || "").split("/")[0].trim();
+        const cardSinger = String(cardDesc || "").split("/").map(item => item.trim()).filter(Boolean).join(" / ");
         // 标题兜底（卡片信息 → 链接前的标题 → 原始文本），去掉尾部 @平台 标签，并删除特殊字符
-        let musicInfo = cardTitle && cardDesc ? `${cardTitle}-${cardDesc}` : "";
+        let musicInfo = cardTitle ? `${cardTitle}${cardArtist ? `-${cardArtist}` : ""}` : "";
         if (!musicInfo) {
             // 从原始文本切出链接前的标题（链接前可能是空格或全角书名号，不能要求前置空白）
             const titleCandidate = isLink ? rawText.split(/https?:\/\//i)[0] : rawText;
             musicInfo = String(titleCandidate).replace(/\s*@[^\s@]+$/i, "").trim();
         }
         musicInfo = cleanFilename(musicInfo || url);
+        const searchKeyword = cardTitle ? `${cardTitle} ${cardArtist}`.trim() : musicInfo;
 
         try {
             let r = null;
@@ -4884,12 +4788,12 @@ export class tools extends plugin {
             } else {
                 // 非链接（纯标题文本）：搜索后取流；关键词用已清洗的 musicInfo
                 // （卡片无 jumpUrl 时 url 可能是整段 JSON，不能直接当关键词）
-                const searchKeyword = musicInfo || url;
-                const searchList = await searchQqMusic(searchKeyword, { cookie: this.qqMusicCookie, limit: 1 });
+                const textSearchKeyword = musicInfo || url;
+                const searchList = await searchQqMusic(textSearchKeyword, { cookie: this.qqMusicCookie, limit: 1 });
                 const first = searchList?.[0];
                 if (!first) {
-                    // 保留原「不支持链接」行为
-                    console.log('[R插件][qqMusic]: 暂不支持此类链接');
+                    logger.warn("[R插件][qqMusic] 暂不支持此类链接");
+                    this.replyParseFailed(e, "暂不支持此类 QQ 音乐链接");
                     return true;
                 }
                 r = await pickQqPlayUrl(first.mid, { mediaMid: first.mediaMid, cookie: this.qqMusicCookie, quality: this.qqMusicAudioQuality });
@@ -4900,56 +4804,44 @@ export class tools extends plugin {
 
             logger.info(`[R插件][qqMusic] 识别音乐为：${musicInfo || r.title || r.mid || "未知歌曲"}`);
 
-            // 本地解析失败兜底：打印 warnings 后回退第三方临时接口
+            // 本地解析失败兜底：打印 warnings 后回退卡片直链或第三方临时接口
             if (!r.url) {
                 for (const warning of r.warnings || []) {
                     logger.warn(`[R插件][qqMusic] ${warning}`);
                 }
-                // 回退旧流程（第三方临时接口）；接口异常不抛出，转入可读提示
-                let tempUrl = "";
-                try {
-                    tempUrl = await this.musicTempApi(e, musicInfo, "QQ音乐");
-                } catch (err) {
-                    logger.error(`[R插件][qqMusic] 第三方临时接口失败: ${err.message}`);
+                if (cardMusicUrl) {
+                    const cardData = await new NeteaseMusicInfo(e).getData({
+                        cover: cardCover || "def",
+                        songName: cardTitle || "QQ音乐歌曲",
+                        singerName: cardSinger || cardDesc || "",
+                        size: "分享卡片",
+                        musicType: ["QQ音乐"],
+                    });
+                    await e.reply(await puppeteer.screenshot("neteaseMusicInfo", cardData));
+                    await this.downloadAndSendMusic(e, cardMusicUrl, musicInfo || cardTitle || "QQ音乐歌曲", "m4a");
+                    return true;
                 }
-                if (!tempUrl) {
-                    // 兜底也没有音源，按原因给可读提示
+                // 回退旧流程（第三方临时接口 / music-plugin 聚合接口）；接口异常不抛出，转入可读提示
+                let tempResult = null;
+                try {
+                    tempResult = await this.musicTempApi(e, searchKeyword || musicInfo, "QQ音乐");
+                } catch (err) {
+                    logger.error(`[R插件][qqMusic] 临时接口失败: ${err.message}`);
+                }
+                if (!tempResult?.url) {
                     const warningText = (r.warnings || []).map(w => String(w)).join(" ");
-                    if (warningText.includes("104003")) {
-                        // 104003 = 取流请求被拒。2026-10-12 实测：本服务器（东京出口）对任何歌曲都返回 104003，
-                        // 连免费歌都只放行 RS02 试听——海外出口限制是主因，会员/版权是次因。
-                        e.reply("QQ 音乐拒绝了取流请求（服务器所在地区受限，或该曲目需要会员/存在版权限制），这首暂时解析不了");
-                    } else if (/(业务码\s*1000|未登录)/.test(warningText) || warningText.includes("qqMusicCookie")) {
-                        // 业务码 1000 = QQ 音乐判定本次请求未登录。2026-10-12 实测：同一服务器、同一出口，
-                        // 旧 Cookie 时登录/搜索/取流全部返回 1000，换新 Cookie 后立即恢复（搜索有结果、
-                        // 取流变为 104003 权益门）——因此 1000 的含义是 Cookie 已失效，不是出口被拒。
-                        const cookieConfigured = Boolean(String(this.qqMusicCookie || "").trim());
-                        e.reply(cookieConfigured
-                            ? "QQ 音乐提示未登录：机器人里配置的 Cookie 已失效（登录状态过期）。请用浏览器重新登录 https://y.qq.com 复制最新 Cookie 更新插件配置后重试；本地取流与备用接口当前都不可用"
-                            : "未配置 QQ 音乐 Cookie（tools.qqMusicCookie），本地取流不可用且临时接口无响应；浏览器登录 https://y.qq.com 复制 Cookie 后重试");
-                    } else {
-                        e.reply("QQ音乐解析失败（无可用音源），请检查 tools.qqMusicCookie 配置或稍后重试");
-                    }
+                    logger.warn(`[R插件][qqMusic] 兜底无可用音源: ${warningText || "无返回原因"}`);
+                    this.replyParseFailed(e, "QQ 音乐无可用音源");
                     return true;
                 }
                 // 下载音乐
-                await downloadAudio(tempUrl, this.getCurDownloadPath(e), musicInfo, 'follow').then(async path => {
-                    // 发送语音
-                    if (this.isSendVocal) {
-                        await e.reply(segment.record(path));
-                    }
-                    // 判断是不是icqq
-                    await this.uploadGroupFile(e, path);
-                    await checkAndRemoveFile(path);
-                }).catch(err => {
-                    logger.error(`下载音乐失败，错误信息为: ${err.message}`);
-                });
+                await this.downloadAndSendMusic(e, tempResult.url, musicInfo, tempResult.audioType || "mp3");
                 return true;
             }
 
             // 本地解析成功：组装卡片信息并截图
             const songName = r.title || cardTitle || "QQ音乐歌曲";
-            const singerName = r.singer || cardDesc || "";
+            const singerName = r.singer || cardSinger || cardDesc || "";
             const cover = (r.cover && r.cover !== "def") ? r.cover : (cardCover || r.cover || "def");
             // 音质标签（RS02 = 60 秒试听片段）。注意：RS02 只能说明拿到的是试听片段，
             // 原因可能是服务器所在地区受限，也可能是会员/版权限制，提示里不绑定具体原因。
@@ -4976,21 +4868,11 @@ export class tools extends plugin {
             await e.reply(img);
 
             // 下载音乐
-            await downloadAudio(r.url, this.getCurDownloadPath(e), musicInfo, 'follow', extName).then(async path => {
-                // 发送语音
-                if (this.isSendVocal) {
-                    await e.reply(segment.record(path));
-                }
-                // 判断是不是icqq
-                await this.uploadGroupFile(e, path);
-                await checkAndRemoveFile(path);
-            }).catch(err => {
-                logger.error(`下载音乐失败，错误信息为: ${err.message}`);
-            });
+            await this.downloadAndSendMusic(e, r.url, musicInfo, extName);
             return true;
         } catch (err) {
             logger.error(`[R插件][qqMusic] 解析失败: ${err.message}`);
-            e.reply("QQ音乐解析失败，请稍后重试");
+            this.replyParseFailed(e, "QQ 音乐解析失败");
             return true;
         }
     }
@@ -5003,10 +4885,6 @@ export class tools extends plugin {
             return false;
         }
 
-        if (_.isEmpty(this.kugouApiServer)) {
-            e.reply("未配置酷狗开源API地址，请先填写 tools.kugouApiServer");
-            return true;
-        }
         // 处理URL消息，支持卡片和普通文本
         let url = e.msg === undefined ? e.message.shift().data.replaceAll("\\", "") : e.msg.trim().replaceAll("\\", "");
 
@@ -5025,11 +4903,38 @@ export class tools extends plugin {
             logger.debug(`[R插件][kugouMusic] URL解析跳过: ${err.message}`);
         }
 
-        const kugouResult = await resolveKugouMusicSource(this.kugouApiServer, {
-            message: url,
-            kugouCookie: this.kugouCookie,
-            quality: this.kugouAudioQuality,
-        });
+        // 没有自建 API 时，尝试从分享信息提取关键词走 music-plugin 聚合接口
+        if (_.isEmpty(this.kugouApiServer)) {
+            const shareInfo = await parseKugouMusicInfo(url);
+            const keyword = shareInfo?.audioName || shareInfo?.songName || "";
+            if (keyword) {
+                let tempResult = null;
+                try {
+                    tempResult = await this.musicTempApi(e, keyword, "酷狗音乐");
+                } catch (err) {
+                    logger.error(`[R插件][kugouMusic] 聚合接口失败: ${err.message}`);
+                }
+                if (tempResult?.url) {
+                    await this.downloadAndSendMusic(e, tempResult.url, keyword, tempResult.audioType || "mp3");
+                    return true;
+                }
+            }
+            this.replyParseFailed(e, "未配置酷狗开源 API 地址");
+            return true;
+        }
+
+        let kugouResult;
+        try {
+            kugouResult = await resolveKugouMusicSource(this.kugouApiServer, {
+                message: url,
+                kugouCookie: this.kugouCookie,
+                quality: this.kugouAudioQuality,
+            });
+        } catch (err) {
+            logger.error(`[R插件][kugouMusic] 解析失败: ${err.message}`);
+            this.replyParseFailed(e, "酷狗解析失败");
+            return true;
+        }
         for (const warning of kugouResult.warnings || []) {
             logger.warn(`[R插件][kugouMusic] ${warning}`);
         }
@@ -5037,12 +4942,26 @@ export class tools extends plugin {
         let musicInfo = cleanFilename(kugouResult.musicInfo || "");
         if (!musicInfo && !kugouResult.hash) {
             logger.info("[R插件][kugouMusic] 暂不支持此类酷狗链接");
+            this.replyParseFailed(e, "暂不支持此类酷狗链接");
             return true;
         }
 
         logger.info(`[R插件][kugouMusic] 识别音乐为：${musicInfo || `hash:${kugouResult.hash}`}`);
         if (!kugouResult.url) {
-            e.reply("未从酷狗开源API获取到可用音源，请检查自建服务、酷狗Cookie或歌曲权限");
+            const keyword = musicInfo || kugouResult.songName || "";
+            if (keyword) {
+                let tempResult = null;
+                try {
+                    tempResult = await this.musicTempApi(e, keyword, "酷狗音乐");
+                } catch (err) {
+                    logger.error(`[R插件][kugouMusic] 聚合接口失败: ${err.message}`);
+                }
+                if (tempResult?.url) {
+                    await this.downloadAndSendMusic(e, tempResult.url, keyword, tempResult.audioType || "mp3");
+                    return true;
+                }
+            }
+            this.replyParseFailed(e, "未从酷狗开源 API 获取到可用音源");
             return true;
         }
 
@@ -5056,15 +4975,7 @@ export class tools extends plugin {
         const img = await puppeteer.screenshot("neteaseMusicInfo", cardData);
         await e.reply(img);
 
-        await downloadAudio(kugouResult.url, this.getCurDownloadPath(e), musicInfo, 'follow', kugouResult.audioType).then(async path => {
-            if (this.isSendVocal) {
-                await e.reply(segment.record(path));
-            }
-            await this.uploadGroupFile(e, path);
-            await checkAndRemoveFile(path);
-        }).catch(err => {
-            logger.error(`下载音乐失败，错误信息为: ${err.message}`);
-        });
+        await this.downloadAndSendMusic(e, kugouResult.url, musicInfo, kugouResult.audioType);
         return true;
     }
 
@@ -5075,23 +4986,22 @@ export class tools extends plugin {
             logger.info(`[R插件][全局解析控制] ${RESOLVE_CONTROLLER_NAME_ENUM.qishuiMusic} 已拦截`);
             return false;
         }
-        const normalRegex = /^(.*?)\s*https?:\/\//;
-        const musicInfo = normalRegex.exec(e.msg)?.[1].trim().replace("@汽水音乐", "");
-        logger.info(`[R插件][qishuiMusic] 识别音乐为：${musicInfo}`);
-        // 使用临时接口下载
-        const url = await this.musicTempApi(e, musicInfo, "汽水音乐");
-        // 下载音乐
-        await downloadAudio(url, this.getCurDownloadPath(e), musicInfo, 'follow').then(async path => {
-            // 发送语音
-            if (this.isSendVocal) {
-                await e.reply(segment.record(path));
+        try {
+            const normalRegex = /^(.*?)\s*https?:\/\//;
+            const musicInfo = normalRegex.exec(e.msg)?.[1].trim().replace("@汽水音乐", "");
+            logger.info(`[R插件][qishuiMusic] 识别音乐为：${musicInfo}`);
+            // 使用临时接口下载
+            const tempResult = await this.musicTempApi(e, musicInfo, "汽水音乐");
+            if (!tempResult?.url) {
+                this.replyParseFailed(e, "汽水音乐未获取到音源");
+                return true;
             }
-            // 判断是不是icqq
-            await this.uploadGroupFile(e, path);
-            await checkAndRemoveFile(path);
-        }).catch(err => {
-            logger.error(`下载音乐失败，错误信息为: ${err.message}`);
-        });
+            // 下载音乐
+            await this.downloadAndSendMusic(e, tempResult.url, musicInfo, tempResult.audioType || "mp3");
+        } catch (err) {
+            logger.error(`[R插件][qishuiMusic] 解析失败: ${err.message}`);
+            this.replyParseFailed(e, "汽水音乐解析失败");
+        }
         return true;
     }
 
@@ -5108,20 +5018,26 @@ export class tools extends plugin {
         }
         const isOversea = await this.isOverseasServer();
         if (!isOversea && !(await testProxy(this.proxyAddr, this.proxyPort))) {
-            e.reply("检测到没有梯子，无法解析小飞机");
+            this.replyParseFailed(e, "未检测到代理，无法解析小飞机");
             return false;
         }
         const urlRex = /(?:https?:\/\/)?t\.me\/[A-Za-z\d._?%&+\-=\/#]*/g;
         // 检查当前环境
         const isExistTdl = await checkToolInCurEnv("tdl");
         if (!isExistTdl) {
-            e.reply(`未检测到必要的环境，无法解析小飞机${HELP_DOC}`);
+            this.replyParseFailed(e, "未检测到 tdl 环境");
             return;
         }
         const url = urlRex.exec(e.msg)[0];
         if (e.msg.startsWith("保存")) {
             // 发送文件到 SaveMessages
-            await saveTDL(url, isOversea, this.myProxy);
+            try {
+                await saveTDL(url, isOversea, this.myProxy);
+            } catch (err) {
+                logger.error(`[R插件][小飞机] 保存失败: ${err.message}`);
+                this.replyParseFailed(e, "小飞机保存失败");
+                return true;
+            }
             e.reply("文件已保存到 Save Messages！");
             return true;
         }
@@ -5131,7 +5047,13 @@ export class tools extends plugin {
         await mkdirIfNotExists(tgSavePath);
         // 删除之前的文件
         await deleteFolderRecursive(tgSavePath);
-        await startTDL(url, tgSavePath, isOversea, this.myProxy, this.videoDownloadConcurrency);
+        try {
+            await startTDL(url, tgSavePath, isOversea, this.myProxy, this.videoDownloadConcurrency);
+        } catch (err) {
+            logger.error(`[R插件][小飞机] 下载失败: ${err.message}`);
+            this.replyParseFailed(e, "小飞机下载失败");
+            return true;
+        }
         // 过滤当前文件
         const mediaFiles = await getMediaFilesAndOthers(tgSavePath);
         if (mediaFiles.images.length > 0) {
@@ -5178,12 +5100,27 @@ export class tools extends plugin {
         const id = /\/p\/([A-Za-z0-9]+)/.exec(msg)?.[1];
         // 获取帖子详情
         const hibi = HIBI_API_SERVICE + `/tieba/post_detail?tid=${id}`;
-        const hibiResp = await fetch(hibi, {
-            headers: {
-                "User-Agent": COMMON_USER_AGENT,
-            }
+        let hibiResp;
+        try {
+            hibiResp = await fetch(hibi, {
+                headers: {
+                    "User-Agent": COMMON_USER_AGENT,
+                }
+            });
+        } catch (err) {
+            logger.error(`[R插件][贴吧] 请求失败: ${err.message}`);
+            this.replyParseFailed(e, "贴吧请求失败");
+            return true;
+        }
+        const postData = await hibiResp.json().catch(err => {
+            logger.error(`[R插件][贴吧] 响应解析失败: ${err.message}`);
+            return null;
         });
-        const postList = (await hibiResp.json()).post_list;
+        const postList = postData?.post_list;
+        if (!postList?.length) {
+            this.replyParseFailed(e, "贴吧帖子解析失败");
+            return true;
+        }
         // 获取楼主的消息
         const top = postList[0];
         // 提取标题和内容
@@ -5292,7 +5229,7 @@ export class tools extends plugin {
 
         // 检测是否填写小黑盒Cookie
         if (!this.xiaoheiheCookie) {
-            e.reply(`检测到没有填写小黑盒Cookie，无法解析小黑盒`);
+            this.replyParseFailed(e, "未配置小黑盒 Cookie");
             return;
         }
 
@@ -5301,7 +5238,7 @@ export class tools extends plugin {
             try {
                 // 构造请求
                 const params = getApiParams('bbs', id);
-                const response = await axios.get(XHH_BBS_LINK, {
+                const response = await http.get(XHH_BBS_LINK, {
                     params,
                     headers: {
                         "Cookie": this.xiaoheiheCookie,
@@ -5310,7 +5247,7 @@ export class tools extends plugin {
                 });
                 const data = response.data;
                 if (data.status !== 'ok' || !data.result) {
-                    e.reply('小黑盒帖子解析失败，请检查链接是否正确或Cookie是否过期。');
+                    this.replyParseFailed(e, "小黑盒帖子解析失败");
                     logger.error(`[R插件][小黑盒帖子] API返回错误: ${JSON.stringify(data)}`);
                     return true;
                 }
@@ -5427,7 +5364,7 @@ export class tools extends plugin {
                                             mobile: XHH_MOBILE_LINK
                                         };
                                         const promises = gameTypes.map(gt =>
-                                            axios.get(apiUrls[gt], {
+                                            http.get(apiUrls[gt], {
                                                 params: getApiParams(gt, gameId),
                                                 headers: {
                                                     'Cookie': this.xiaoheiheCookie,
@@ -5675,7 +5612,7 @@ export class tools extends plugin {
                 }
             } catch (error) {
                 logger.error(`[R插件][小黑盒帖子] 解析失败: ${error.message}`);
-                e.reply('小黑盒帖子解析时遇到问题，可能是网络错误或被风控了。');
+                this.replyParseFailed(e, "小黑盒帖子解析遇到网络错误或风控");
             }
             // pc和主机和手机游戏类型
         } else if (type === 'pc' || type === 'console' || type === 'mobile') {
@@ -5689,7 +5626,7 @@ export class tools extends plugin {
                     apiUrl = XHH_MOBILE_LINK;
 
                 const params = getApiParams(type, id);
-                const response = await axios.get(apiUrl, {
+                const response = await http.get(apiUrl, {
                     params: params,
                     headers: {
                         'Cookie': this.xiaoheiheCookie,
@@ -5698,7 +5635,7 @@ export class tools extends plugin {
                 });
                 const data = response.data.result;
                 if (!data) {
-                    e.reply('小黑盒游戏解析失败，请检查链接是否正确或Cookie是否过期。');
+                    this.replyParseFailed(e, "小黑盒游戏解析失败");
                     logger.error(`[R插件][小黑盒游戏] API返回错误: ${JSON.stringify(response.data)}`);
                     return true;
                 }
@@ -5931,7 +5868,7 @@ export class tools extends plugin {
                 }
             } catch (error) {
                 logger.error(`[R插件][小黑盒游戏] 解析失败: ${error.message}`);
-                e.reply('小黑盒游戏解析时遇到问题，可能是网络错误或被风控了。');
+                this.replyParseFailed(e, "小黑盒游戏解析遇到网络错误或风控");
             }
         }
         return true;
@@ -5997,7 +5934,7 @@ export class tools extends plugin {
             timeout: 10000,
         };
         try {
-            const resp = await axios.get(url, params);
+            const resp = await http.get(url, params);
 
             const location = resp.request.res.responseUrl;
 
@@ -6034,7 +5971,7 @@ export class tools extends plugin {
      * 支持 https://weixin.qq.com/sph/xxx 格式分享链接
      * 实现参考 https://github.com/ltaoo/wx_channels_download
      * 鉴权使用「腾讯元宝 Web 端 Cookie」，无需微信登录
-     * Cookie 获取方式：私聊管理员发送 #设置视频号Cookie <cookie>
+     * Cookie 获取方式：登录 https://yuanbao.tencent.com 后从请求头复制，填入 WebUI 的 weixinChannelYuanbaoCookie
      * @param e
      * @returns {Promise<boolean>}
      */
@@ -6053,10 +5990,10 @@ export class tools extends plugin {
             return false;
         }
 
-        // 读取 Cookie（构造时从 yaml 加载，与 weibo/douyin 范式一致；通过 #设置视频号Cookie 更新后需重启插件生效）
+        // 读取 Cookie（构造时从 yaml 加载，与 weibo/douyin 范式一致；通过 WebUI 更新后需重启插件生效）
         const cookie = this.weixinChannelYuanbaoCookie;
         if (!cookie) {
-            e.reply(`${this.identifyPrefix}识别：视频号\n⚠️ 未配置腾讯元宝 Cookie，请联系管理员私聊发送 #设置视频号Cookie 进行设置\n获取方法：浏览器登录 https://yuanbao.tencent.com 后 F12 → Network → 任意请求 → Request Headers → Cookie`);
+            this.replyParseFailed(e, "未配置腾讯元宝 Cookie");
             return true;
         }
 
@@ -6096,24 +6033,15 @@ export class tools extends plugin {
                     this.sendVideoToUpload(e, videoPath);
                 } catch (err) {
                     logger.error(`[R插件][视频号] 视频下载失败: ${err.message}`);
-                    e.reply('视频号视频下载失败，可能视频链接已过期，请重新分享链接');
+                    this.replyParseFailed(e, "视频号视频下载失败");
                 }
             } else {
-                e.reply('未获取到视频地址，可能是图文动态或不支持的内容类型');
                 logger.warn(`[R插件][视频号] 未获取到视频地址，mediaType: ${result.mediaType}`);
+                this.replyParseFailed(e, "未获取到视频号视频地址");
             }
         } catch (err) {
             logger.error(`[R插件][视频号] 解析失败: ${err.message}`);
-            // 针对常见错误给出友好提示
-            let hint = '视频号解析失败';
-            if (err.message.includes('wx_export_id') || err.message.includes('Cookie')) {
-                hint += '：腾讯元宝 Cookie 可能已失效，请联系管理员私聊发送 #设置视频号Cookie 更新';
-            } else if (err.message.includes('errCode')) {
-                hint += `：${err.message}`;
-            } else {
-                hint += `：${err.message}`;
-            }
-            e.reply(hint);
+            this.replyParseFailed(e, "视频号解析失败");
         }
         return true;
     }
@@ -6284,13 +6212,13 @@ export class tools extends plugin {
             let contentLength = 0;
             for (let retry = 0; retry <= maxRetries; retry++) {
                 try {
-                    const headRes = await axios.head(url, {
+                    const headRes = await http.head(url, {
                         headers: baseHeaders,
                         ...proxyOption
                     });
                     contentLength = Number(headRes.headers['content-length']) || 0;
                     if (!contentLength) {
-                        const rangeRes = await axios.get(url, {
+                        const rangeRes = await http.get(url, {
                             headers: {
                                 ...baseHeaders,
                                 "Range": "bytes=0-1"
@@ -6328,7 +6256,7 @@ export class tools extends plugin {
             const downloadPartWithRetry = async (partIndex, start, end) => {
                 for (let retry = 0; retry <= maxRetries; retry++) {
                     try {
-                        const partAxiosConfig = {
+                        const partHttpConfig = {
                             headers: {
                                 ...baseHeaders,
                                 "Range": `bytes=${start}-${end}`
@@ -6337,7 +6265,7 @@ export class tools extends plugin {
                             ...proxyOption
                         };
 
-                        const res = await axios.get(url, partAxiosConfig);
+                        const res = await http.get(url, partHttpConfig);
                         return new Promise((resolve, reject) => {
                             const partPath = `${target}.part${partIndex}`;
                             logger.mark(`[R插件][视频下载引擎] 正在下载 part${partIndex}`);
@@ -6534,7 +6462,7 @@ export class tools extends plugin {
         const { url, headers, userAgent, proxyOption, target, groupPath } = downloadVideoParams;
         const maxRetries = 3;
         const retryDelay = 1000;
-        const axiosConfig = {
+        const httpConfig = {
             headers: headers || { "User-Agent": userAgent },
             responseType: "stream",
             ...proxyOption
@@ -6544,7 +6472,7 @@ export class tools extends plugin {
             try {
                 await checkAndRemoveFile(target);
 
-                const res = await axios.get(url, axiosConfig);
+                const res = await http.get(url, httpConfig);
                 logger.mark(`开始下载: ${url}`);
                 const writer = fs.createWriteStream(target);
                 res.data.pipe(writer);
@@ -6570,6 +6498,16 @@ export class tools extends plugin {
      * @param resolveName
      * @returns {Promise<boolean>}
      */
+    /**
+     * 统一的解析失败提示，具体原因只写日志
+     * @param e
+     * @param reason
+     */
+    replyParseFailed(e, reason = "") {
+        if (reason) logger.warn(`[R插件][解析失败] ${reason instanceof Error ? reason.message : reason}`);
+        return e.reply("解析失败");
+    }
+
     async isEnableResolve(resolveName) {
         // 群聊/私聊之外的事件（TRSS 频道等）不解析，避免后续用到群上下文时报错
         if (!this.e?.isGroup && !this.e?.isPrivate) {
@@ -6595,19 +6533,7 @@ export class tools extends plugin {
      * @return {Promise<Boolean>}
      */
     async isOverseasServer() {
-        // 如果配置了强制使用海外服务器，则返回true
-        if (this.forceOverseasServer) {
-            return true;
-        }
-        // 如果第一次使用没有值就设置
-        if (!(await redisExistKey(REDIS_YUNZAI_ISOVERSEA))) {
-            await redisSetKey(REDIS_YUNZAI_ISOVERSEA, {
-                os: false,  // 默认不使用海外服务器
-            });
-            return false;
-        }
-        // 如果有就取出来
-        return (await redisGetKey(REDIS_YUNZAI_ISOVERSEA)).os;
+        return this.forceOverseasServer === true;
     }
 
     /**
@@ -6620,12 +6546,9 @@ export class tools extends plugin {
         if (this.e.isMaster) {
             return true;
         }
-        // 如果不存在则返回
-        if (!(await redisExistKey(REDIS_YUNZAI_WHITELIST))) {
-            return false;
-        }
-        const whiteList = await redisGetKey(REDIS_YUNZAI_WHITELIST);
-        return whiteList.includes(userId.toString()) || whiteList.includes(userId);
+        const trustUsers = config.getConfig("tools").trustUsers;
+        if (!Array.isArray(trustUsers)) return false;
+        return trustUsers.map(String).includes(String(userId));
     }
 
     /**

@@ -1,4 +1,4 @@
-import axios from "axios";
+import http from "./http.js";
 import fs from "node:fs";
 import path from "path";
 import child_process from "node:child_process";
@@ -38,7 +38,7 @@ async function parseUrl(videoUrlAddress) {
     const urlSuffix = "?quickViewId=videoInfo_new&ajaxpipe=1";
     const url = videoUrlAddress + urlSuffix;
 
-    const raw = await axios.get(url).then(resp => {
+    const raw = await http.get(url).then(resp => {
         return resp.data;
     });
     // Split
@@ -63,7 +63,7 @@ async function parseUrl(videoUrlAddress) {
 }
 
 async function parseM3u8(m3u8Url) {
-    const m3u8File = await axios.get(m3u8Url).then(resp => resp.data);
+    const m3u8File = await http.get(m3u8Url).then(resp => resp.data);
 
     /** 分离ts文件链接 */
     const rawPieces = m3u8File.split(/\n#EXTINF:.{8},\n/);
@@ -100,7 +100,7 @@ async function downloadM3u8Videos(m3u8FullUrls, outputFolderName) {
     const strDownloadParamFiles = m3u8FullUrls.map(async (d, i) => {
         return new Promise((resolve, reject) => {
             const writer = fs.createWriteStream(outPath + `${i}.ts`);
-            axios
+            http
                 .get(d, {
                     headers: {
                         "User-Agent":

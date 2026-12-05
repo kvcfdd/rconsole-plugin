@@ -1,4 +1,4 @@
-import axios from "axios";
+import http from "./http.js";
 import { downloadAudio, generateRandomStr } from "./common.js";
 
 /**
@@ -22,7 +22,7 @@ async function getBodianAudio(id, path, songName = "temp") {
         "Cache-Control": "no-cache",
         channel: "appstore",
     };
-    const resp = await axios.get(API, {
+    const resp = await http.get(API, {
         headers,
     });
     const respJson = resp.data;
@@ -49,7 +49,7 @@ async function getBodianMv(id) {
         channel: "aliopen",
         devId: generateRandomStr(16)
     }
-    return await axios.get(API, {
+    return await http.get(API, {
         headers
     }).then(async resp => {
         const res = resp.data;
@@ -78,7 +78,7 @@ async function getBodianMusicInfo(id) {
         channel: "aliopen",
         devId: generateRandomStr(16)
     }
-    return await axios.get(API, {
+    return await http.get(API, {
         headers
     }).then(async resp => {
        return resp.data?.data;
