@@ -372,7 +372,7 @@ async function axelDownloadBFile(url, fullFileName, progressCallback, videoDownl
  * @param qn 画质参数
  * @param duration 视频时长（秒），如果提供则用于文件大小估算
  * @param smartResolution 是否启用智能分辨率
- * @param fileSizeLimit 文件大小限制（MB）
+ * @param fileSizeLimit 视频大小限制（MB），所有平台共用
  * @param preferredCodec 用户选择的编码：auto, av1, hevc, avc
  * @param cdnMode CDN模式：0=自动选择, 1=使用原始CDN, 2=强制镜像站
  * @param minResolution 最低分辨率value值，默认360P(10)，参考BILI_RESOLUTION_LIST
@@ -471,8 +471,12 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
                 return { videoUrl: null, audioUrl: null };
             }
             const firstDurl = durlData[0];
+            const totalSizeMB = durlData.reduce((sum, item) => sum + (item.size || 0), 0) / (1024 * 1024);
+            if (totalSizeMB > fileSizeLimit) {
+                return { videoUrl: null, audioUrl: null, skipReason: `番剧视频大小约${Math.round(totalSizeMB)}MB超过限制${fileSizeLimit}MB，已跳过` };
+            }
             const videoUrl = selectAndAvoidMCdnUrl(firstDurl.url, firstDurl.backup_url || []);
-            logger.info(`[R插件][BILI下载] 番剧DURL格式，大小: ${Math.round(firstDurl.size / 1024 / 1024)}MB, 时长: ${Math.round(firstDurl.length / 1000)}秒`);
+            logger.info(`[R插件][BILI下载] 番剧DURL格式，大小: ${Math.round(totalSizeMB)}MB, 时长: ${Math.round(firstDurl.length / 1000)}秒`);
             return { videoUrl, audioUrl: null };
         }
     } else {
@@ -491,37 +495,39 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
                 return { videoUrl: null, audioUrl: null };
             }
 
-            // 智能分辨率：如果超限则依次尝试更低清晰度
-            if (smartResolution && currentDurl.size) {
-                const acceptQuality = (streamData.acceptQuality || []).sort((a, b) => b - a);
+            // 检查视频大小限制，智能分辨率下先尝试更低清晰度
+            if (currentDurl.size) {
+                if (smartResolution) {
+                    const acceptQuality = (streamData.acceptQuality || []).sort((a, b) => b - a);
 
-                for (const tryQn of acceptQuality) {
-                    // 跳过已经请求过的或更高的清晰度
-                    if (tryQn > currentQuality) continue;
+                    for (const tryQn of acceptQuality) {
+                        // 跳过已经请求过的或更高的清晰度
+                        if (tryQn > currentQuality) continue;
 
-                    // 如果不是当前清晰度，需要重新请求
-                    if (tryQn !== currentQuality) {
-                        try {
-                            const newData = await getBiliVideoWithSession(videoId, cid, SESSDATA, tryQn, false);
-                            if (newData._type === 'durl' && newData.durl?.[0]) {
-                                currentDurl = newData.durl[0];
-                                currentQuality = newData.quality;
-                            } else continue;
-                        } catch { continue; }
-                    }
+                        // 如果不是当前清晰度，需要重新请求
+                        if (tryQn !== currentQuality) {
+                            try {
+                                const newData = await getBiliVideoWithSession(videoId, cid, SESSDATA, tryQn, false);
+                                if (newData._type === 'durl' && newData.durl?.[0]) {
+                                    currentDurl = newData.durl[0];
+                                    currentQuality = newData.quality;
+                                } else continue;
+                            } catch { continue; }
+                        }
 
-                    const sizeMB = currentDurl.size / (1024 * 1024);
-                    if (sizeMB <= fileSizeLimit) {
-                        const formatInfo = supportFormats.find(f => f.quality === currentQuality);
-                        logger.info(`[R插件][BILI下载] 试看视频选择: ${formatInfo?.new_description || 'QN' + currentQuality}, 大小: ${Math.round(sizeMB)}MB`);
-                        break;
+                        const sizeMB = currentDurl.size / (1024 * 1024);
+                        if (sizeMB <= fileSizeLimit) {
+                            const formatInfo = supportFormats.find(f => f.quality === currentQuality);
+                            logger.info(`[R插件][BILI下载] 试看视频选择: ${formatInfo?.new_description || 'QN' + currentQuality}, 大小: ${Math.round(sizeMB)}MB`);
+                            break;
+                        }
                     }
                 }
 
                 // 检查最终是否仍超限
                 const finalSizeMB = currentDurl.size / (1024 * 1024);
                 if (finalSizeMB > fileSizeLimit) {
-                    return { videoUrl: null, audioUrl: null, skipReason: `试看视频最低清晰度${Math.round(finalSizeMB)}MB超过限制${fileSizeLimit}MB` };
+                    return { videoUrl: null, audioUrl: null, skipReason: `试看视频大小${Math.round(finalSizeMB)}MB超过限制${fileSizeLimit}MB，已跳过` };
                 }
             }
 
@@ -689,7 +695,7 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
 
         logger.debug(`[R插件][BILI下载] 时长信息: ${timelength > 0 ? Math.round(timelength / 1000) + '秒' : '未获取到'}${duration > 0 ? ' (来自参数)' : ''}`);
 
-        // 番剧不使用文件大小限制和智能分辨率
+        // 番剧不使用智能分辨率，视频大小限制仍然生效
         if (isBangumi) {
             smartResolution = false;
         }
@@ -701,9 +707,7 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
         if (timelength === 0 && !isBangumi) {
             logger.warn(`[R插件][BILI下载] 无法获取视频时长，使用码率限制策略`);
 
-            // 假设平均视频时长为5分钟（300秒），计算对应100MB的最大码率
-            // 100MB = 100 * 1024 * 1024 * 8 bits = 838860800 bits
-            // 300秒 -> 838860800 / 300 = 2796202 bps ≈ 2800 kbps (视频+音频总码率)
+            // 假设平均视频时长为5分钟（300秒），按大小限制计算最大码率
             const assumedDuration = 300; // 秒
             const maxTotalBandwidth = (sizeLimit * 1024 * 1024 * 8) / assumedDuration; // bps
 
@@ -721,7 +725,7 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
                     logger.info(`[R插件][BILI下载] 选择视频流: ${candidate.height}p, 编码: ${codecType.toUpperCase()}(${candidate.codecs}), 总码率: ${Math.round(totalBandwidth / 1024)}kbps (预估≈${Math.round((totalBandwidth * assumedDuration) / (8 * 1024 * 1024))}MB)`);
                     break;
                 } else {
-                    logger.debug(`[R插件][BILI下载] 跳过高码率视频流: ${candidate.height}p, 总码率: ${Math.round(totalBandwidth / 1024)}kbps (预估超过100MB)`);
+                    logger.debug(`[R插件][BILI下载] 跳过高码率视频流: ${candidate.height}p, 总码率: ${Math.round(totalBandwidth / 1024)}kbps (预估超过${sizeLimit}MB)`);
                 }
             }
 
@@ -792,7 +796,7 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
 
                 // 如果所有画质都超过限制，检查最低画质是否也超限
                 if (!videoData) {
-                    const lowestHeight = availableHeights[availableHeights.length - 1];
+                    const lowestHeight = heightsToTry[heightsToTry.length - 1];
                     const lowestVideos = video.filter(v => v.height === lowestHeight);
                     const lowestVideo = lowestVideos.sort((a, b) => a.bandwidth - b.bandwidth)[0];
                     const estimatedSizeMB = estimateSize(lowestVideo, audioData, timelength);
@@ -816,8 +820,8 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
                 // 非智能分辨率（包括番剧）
                 if (isBangumi) {
                     // ===== 番剧特殊处理 =====
-                    // 番剧不受文件大小限制，直接选择请求画质的最佳编码
-                    // 但如果请求画质不可用，则选择可用的最高画质
+                    // 番剧按请求画质选择最佳编码，请求画质不可用时选择可用的最高画质
+                    // 选中的视频流同样受视频大小限制
 
                     // 1. 先尝试找到请求画质
                     let bangumiVideos = video.filter(v => v.height === targetHeight);
@@ -845,6 +849,14 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
                     videoData = bangumiVideos[0];
                     const estimatedSizeMB = estimateSize(videoData, audioData, timelength);
                     const codecType = getCodecType(videoData.codecs);
+                    if (estimatedSizeMB > sizeLimit) {
+                        logger.warn(`[R插件][BILI下载] 番剧预估大小${Math.round(estimatedSizeMB)}MB超过限制${sizeLimit}MB，放弃解析`);
+                        return {
+                            videoUrl: null,
+                            audioUrl: null,
+                            skipReason: `番剧预估大小${Math.round(estimatedSizeMB)}MB超过限制${sizeLimit}MB，已跳过`
+                        };
+                    }
                     logger.info(`[R插件][BILI下载] 番剧选择最佳编码: ${videoData.height}p, 编码: ${codecType.toUpperCase()}(${videoData.codecs}), 预估大小: ${Math.round(estimatedSizeMB)}MB`);
                 } else {
                     // 普通视频：使用请求的画质，按编码优先级和文件大小选择
@@ -861,12 +873,16 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
                         }
                     }
 
-                    // 如果所有流都超过大小，选择最小码率的
+                    // 如果所有流都超过大小限制，放弃解析
                     if (!videoData) {
-                        videoData = sortedVideos[sortedVideos.length - 1];
-                        const estimatedSizeMB = estimateSize(videoData, audioData, timelength);
-                        const codecType = getCodecType(videoData.codecs);
-                        logger.warn(`[R插件][BILI下载] 所有视频流都超过${sizeLimit}MB限制，选择最小码率: ${videoData.height}p, 编码: ${codecType.toUpperCase()}, 预估大小: ${Math.round(estimatedSizeMB)}MB`);
+                        const smallestVideo = [...sortedVideos].sort((a, b) => estimateSize(a, audioData, timelength) - estimateSize(b, audioData, timelength))[0];
+                        const estimatedSizeMB = estimateSize(smallestVideo, audioData, timelength);
+                        logger.warn(`[R插件][BILI下载] 所有视频流都超过${sizeLimit}MB限制，最小预估${Math.round(estimatedSizeMB)}MB，放弃解析`);
+                        return {
+                            videoUrl: null,
+                            audioUrl: null,
+                            skipReason: `视频最低预估大小${Math.round(estimatedSizeMB)}MB超过限制${sizeLimit}MB，已跳过`
+                        };
                     }
                 }
             }

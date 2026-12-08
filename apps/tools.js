@@ -134,6 +134,7 @@ import {
     fetchDouyinAppDetail,
     fetchDouyinArticleDetail,
     resolveDouyinCommand,
+    resolveDouyinSmartVideoQuality,
     resolveDouyinVideoBySsr,
     splitDouyinArticleText,
 } from "../utils/douyin.js";
@@ -333,8 +334,10 @@ export class tools extends plugin {
         this.toolsConfig = config.getConfig("tools");
         // 视频保存路径
         this.defaultPath = this.toolsConfig.defaultPath;
-        // 视频限制大小
-        this.videoSizeLimit = this.toolsConfig.videoSizeLimit;
+        // 视频大小限制，超过则转换成群文件上传
+        this.videoSizeLimit = this.toolsConfig.videoSizeLimit || 70;
+        // 视频解析大小限制，所有平台共用，超过则跳过解析
+        this.videoParseSizeLimit = this.toolsConfig.videoParseSizeLimit || 100;
         // 获取全局禁用的解析
         this.globalBlackList = this.toolsConfig.globalBlackList;
         // 是否允许私聊触发解析
@@ -347,10 +350,6 @@ export class tools extends plugin {
         this.identifyPrefix = this.toolsConfig.identifyPrefix;
         // 加载直播录制时长
         this.streamDuration = this.toolsConfig.streamDuration;
-        // 加载哔哩哔哩的限制时长
-        this.biliDuration = this.toolsConfig.biliDuration;
-        // 加载番剧的限制时长
-        this.biliBangumiDuration = this.toolsConfig.biliBangumiDuration || 1800;
         // 加载是否显示哔哩哔哩的封面
         this.biliDisplayCover = this.toolsConfig.biliDisplayCover;
         // 加载是否显示哔哩哔哩的视频信息
@@ -400,28 +399,24 @@ export class tools extends plugin {
         this.biliBangumiResolution = this.toolsConfig.biliBangumiResolution;
         // 加载智能分辨率开关
         this.biliSmartResolution = this.toolsConfig.biliSmartResolution;
-        // 加载文件大小限制
-        this.biliFileSizeLimit = this.toolsConfig.biliFileSizeLimit || 100;
         // 加载智能分辨率最低画质：默认360P (value=10)
         this.biliMinResolution = this.toolsConfig.biliMinResolution ?? 10;
         // 加载全局视频编码选择（影响B站和YouTube）
         this.videoCodec = this.toolsConfig.videoCodec || 'auto';
         // 加载默认下载CDN策略：0=自动选择, 1=使用原始CDN, 2=强制镜像站
         this.biliDefaultCDN = this.toolsConfig.biliDefaultCDN || 0;
-        // 加载youtube的截取时长
-        this.youtubeClipTime = this.toolsConfig.youtubeClipTime;
-        // 加载youtube的解析时长
-        this.youtubeDuration = this.toolsConfig.youtubeDuration;
+        // 加载油管截取时长
+        this.youtubeClipTime = this.toolsConfig.youtubeClipTime || 0;
         // 加载油管下载画质选项
         this.youtubeGraphicsOptions = this.toolsConfig.youtubeGraphicsOptions;
         // 加载youtube的Cookie
         this.youtubeCookiePath = this.toolsConfig.youtubeCookiePath;
         // 加载抖音Cookie
         this.douyinCookie = this.toolsConfig.douyinCookie;
-        // 加载抖音的限制时长
-        this.douyinDuration = this.toolsConfig.douyinDuration;
         // 加载抖音是否压缩
         this.douyinCompression = this.toolsConfig.douyinCompression;
+        // 加载抖音智能分辨率开关
+        this.douyinSmartResolution = this.toolsConfig.douyinSmartResolution ?? false;
         // 加载抖音是否开启 SSR 免 Cookie 兜底
         this.douyinEnableSsrBackup = this.toolsConfig.douyinEnableSsrBackup ?? false;
         // 加载抖音是否显示封面
@@ -788,11 +783,27 @@ export class tools extends plugin {
             await this.handleDouyinArticle(e, douId, headers, douUrl);
         } else if (urlType === "video") {
             const videoAddrURI = item.video?.play_addr?.uri;
-            const resolution = this.douyinCompression ? "720p" : "1080p";
-            const resUrl = videoAddrURI
-                ? DY_TOUTIAO_INFO.replace("1080p", resolution).replace("{}", videoAddrURI)
-                : (item.video?.play_addr?.url_list?.[0] || "");
+            let resUrl = "";
+            let skipReason = "";
+            if (videoAddrURI && this.douyinSmartResolution) {
+                const quality = await resolveDouyinSmartVideoQuality(videoAddrURI, {
+                    preferCompressed: this.douyinCompression,
+                    maxSizeMB: this.videoParseSizeLimit,
+                });
+                if (quality?.playUrl) {
+                    resUrl = quality.playUrl;
+                    if (quality.overLimit) {
+                        skipReason = `视频最低画质约 ${Math.round(quality.size / (1024 * 1024))}MB，大于管理员设置的最大解析限制 ${this.videoParseSizeLimit}MB，已跳过解析`;
+                    }
+                }
+            }
             if (!resUrl) {
+                const resolution = this.douyinCompression ? "720p" : "1080p";
+                resUrl = videoAddrURI
+                    ? DY_TOUTIAO_INFO.replace("1080p", resolution).replace("{}", videoAddrURI)
+                    : (item.video?.play_addr?.url_list?.[0] || "");
+            }
+            if (!resUrl && !skipReason) {
                 logger.warn(`[R插件][抖音] 作品 ${douId} 视频流地址为空`);
                 this.replyParseFailed(e, "未获取到抖音视频播放地址");
                 return;
@@ -806,9 +817,9 @@ export class tools extends plugin {
                 author: item.author || {},
                 authorNickname: item.author?.nickname || "抖音用户",
                 desc: item.desc || "",
-                durationSeconds: Math.trunc((item.video?.duration || item.duration || 0) / 1000),
                 coverUrl: dyCover,
                 videoUrl: resUrl,
+                skipReason,
                 downloadHeaders: null,
                 commentHeaders: headers,
                 enableComments: true,
@@ -1026,20 +1037,24 @@ export class tools extends plugin {
             const resolved = await resolveDouyinVideoBySsr(douUrl, {
                 initialTtwid: ttwid,
                 preferCompressed: this.douyinCompression,
+                maxSizeMB: this.douyinSmartResolution ? this.videoParseSizeLimit : 0,
             });
             logger.info(`[R插件][抖音SSR兜底] 已启用，原因: ${reason || "未知"}，类型: ${resolved.contentType}，canonical: ${resolved.canonicalUrl}`);
             if (resolved.contentType === "image") {
                 await this.handleDouyinResolvedImage(e, resolved.aweme, douUrl);
                 return true;
             }
+            const skipReason = resolved.overLimit
+                ? `视频最低画质约 ${Math.round((resolved.selectedSize || 0) / (1024 * 1024))}MB，大于管理员设置的最大解析限制 ${this.videoParseSizeLimit}MB，已跳过解析`
+                : "";
             await this.handleDouyinResolvedVideo(e, {
                 douId: resolved.awemeId || douId,
                 author: resolved.author || {},
                 authorNickname: resolved.authorNickname || "抖音用户",
                 desc: resolved.desc || "",
-                durationSeconds: resolved.durationSeconds || 0,
                 coverUrl: resolved.coverUrl || "",
                 videoUrl: resolved.videoUrl,
+                skipReason,
                 downloadHeaders: resolved.downloadHeaders,
                 commentHeaders: null,
                 enableComments: false,
@@ -1088,9 +1103,9 @@ export class tools extends plugin {
             author = {},
             authorNickname = "抖音用户",
             desc = "",
-            durationSeconds = 0,
             coverUrl = "",
             videoUrl = "",
+            skipReason = "",
             downloadHeaders = null,
             commentHeaders = null,
             enableComments = false,
@@ -1098,23 +1113,19 @@ export class tools extends plugin {
         } = options;
 
         const cleanDesc = String(desc || "").trim();
-        let dySendContent = `${this.identifyPrefix}识别：${label}，${authorNickname}${cleanDesc ? `\n📝 简介：${cleanDesc}` : ""}`;
-        if (durationSeconds >= this.douyinDuration) {
-            // 超过时长阈值时沿用老行为：只提示，不发送视频。
-            dySendContent += `\n
-                    ${DIVIDING_LINE.replace('{}', '限制说明')}\n当前视频时长约：${(durationSeconds / 60).toFixed(2).replace(/\.00$/, '')} 分钟，\n大于管理员设置的最大时长 ${(this.douyinDuration / 60).toFixed(2).replace(/\.00$/, '')} 分钟！`;
-            if (coverUrl) {
-                await replyWithRetry(e, Bot, [segment.image(coverUrl), dySendContent]);
+        const dySendContent = `${this.identifyPrefix}识别：${label}，${authorNickname}${cleanDesc ? `\n📝 简介：${cleanDesc}` : ""}`;
+        if (skipReason) {
+            const skipContent = `${dySendContent}\n${DIVIDING_LINE.replace('{}', '限制说明')}\n${skipReason}`;
+            if (this.douyinDisplayCover && coverUrl) {
+                await replyWithRetry(e, Bot, [segment.image(coverUrl), skipContent]);
             } else {
-                e.reply(dySendContent);
+                await e.reply(skipContent);
             }
-
             if (enableComments && commentHeaders) {
                 await this.douyinComment(e, douId, commentHeaders, desc, coverUrl, author);
             }
             return;
         }
-
         if (this.douyinDisplayCover && coverUrl) {
             await replyWithRetry(e, Bot, [segment.image(coverUrl), dySendContent]);
         } else {
@@ -1830,12 +1841,6 @@ export class tools extends plugin {
         if (url.includes("play\/ep") || url.includes("play\/ss")) {
             const bangumiInfo = await this.biliEpInfo(url, e);
 
-            // 如果超过时长限制，直接返回，不下载
-            if (bangumiInfo.isOverLimit) {
-                logger.warn(`[R插件][番剧] 时长超限，跳过下载`);
-                return true;
-            }
-
             // 判断是否开启番剧直接解析（关闭时只显示信息不下载）
             if (this.biliBangumiDirect) {
                 // 生成番剧文件名：标题+集数+话（如：凡人修仙传173话）
@@ -1849,7 +1854,7 @@ export class tools extends plugin {
         // 视频信息获取例子：http://api.bilibili.com/x/web-interface/view?bvid=BV1hY411m7cB
         // 请求视频信息
         const videoInfo = await getVideoInfo(url);
-        // 打印获取到的视频信息，用于调试时长问题
+        // 打印获取到的视频信息，用于文件大小估算
         logger.debug(`[R插件][Bili Debug] Video Info for ${url}: duration=${videoInfo.duration}, pages=${JSON.stringify(videoInfo.pages)}`);
         const { duration, bvid, cid, owner, pages } = videoInfo;
 
@@ -1885,8 +1890,6 @@ export class tools extends plugin {
             logger.info(`[R插件][Bili Duration] Using total duration (Title: ${displayTitle}): ${durationForCheck}s`);
         }
 
-        // 时长限制检查：启用智能分辨率时跳过（智能分辨率会根据文件大小自动选择画质）
-        const isLimitDuration = !this.biliSmartResolution && durationForCheck > this.biliDuration;
         // 动态构造哔哩哔哩信息
         let biliInfo = await this.constructBiliInfo(videoInfo, displayTitle, partTitle, pParam || (pages && pages.length > 1 ? 1 : null));
         // 总结
@@ -1895,15 +1898,7 @@ export class tools extends plugin {
             // 封装总结
             summary && e.reply(await Bot.makeForwardMsg(textArrayToMakeForward(e, [`「R插件 x bilibili」联合为您总结内容：`, summary])));
         }
-        // 限制视频解析（仅在未启用智能分辨率时生效）
-        if (isLimitDuration) {
-            const durationInMinutes = (durationForCheck / 60).toFixed(0); // 使用 durationForCheck
-            biliInfo.push(`${DIVIDING_LINE.replace('{}', '限制说明')}\n当前视频时长约：${durationInMinutes}分钟，\n大于管理员设置的最大时长 ${(this.biliDuration / 60).toFixed(2).replace(/\.00$/, '')} 分钟！`);
-            await replyWithRetry(e, Bot, biliInfo);
-            return true;
-        } else {
-            await replyWithRetry(e, Bot, biliInfo);
-        }
+        await replyWithRetry(e, Bot, biliInfo);
         // 只提取音乐处理
         if (e.msg !== undefined && e.msg.startsWith("音乐")) {
             return await this.biliMusic(e, url);
@@ -2075,14 +2070,6 @@ export class tools extends plugin {
         const typeName = result.type_name || '番剧';
         const displayType = typeName === '综艺' ? 'bilibili综艺' : `哔哩哔哩${typeName}`;
 
-        // 检查时长限制
-        let durationSeconds = 0;
-        if (currentEpisode?.duration) {
-            durationSeconds = currentEpisode.duration / 1000; // 毫秒转秒
-        }
-
-        const isOverLimit = durationSeconds > 0 && durationSeconds > this.biliBangumiDuration;
-
         // 构建识别消息
         let replyContent = [
             segment.image(resp.result.cover),
@@ -2096,21 +2083,13 @@ export class tools extends plugin {
             replyContent.push(`\n🌸 在线观看： ${await urlTransformShortLink(ANIME_SERIES_SEARCH_LINK2 + title)}`);
         }
 
-        // 如果超时，添加限制说明
-        if (isOverLimit) {
-            const durationMinutes = (durationSeconds / 60).toFixed(0);
-            const limitMinutes = (this.biliBangumiDuration / 60).toFixed(2).replace(/\.00$/, '');
-            replyContent.push(`${DIVIDING_LINE.replace('{}', '限制说明')}\n当前${typeName}时长约：${durationMinutes}分钟，\n大于管理员设置的最大时长 ${limitMinutes} 分钟！`);
-        }
-
         await replyWithRetry(e, Bot, replyContent);
 
-        // 返回ep和番剧信息，用于文件命名，以及是否超限
+        // 返回ep和番剧信息，用于文件命名
         return {
             ep,
             title: result.title,
             episodeNumber: currentEpisode?.title || ep.toString(),
-            isOverLimit  // 新增：是否超过时长限制
         };
     }
 
@@ -2200,13 +2179,13 @@ export class tools extends plugin {
                 // 获取分辨率参数 QN，如果没有默认使用 480p --> 32
                 const resolutionItem = BILI_RESOLUTION_LIST.find(item => item.value === useResolution);
                 const qn = resolutionItem?.qn || 32;
-                // 获取下载链接，传入duration用于文件大小估算，传入智能分辨率配置
-                const data = await getDownloadUrl(url, this.biliSessData, qn, duration, this.biliSmartResolution, this.biliFileSizeLimit, this.videoCodec, this.biliDefaultCDN, this.biliMinResolution);
+                // 获取下载链接，传入duration用于文件大小估算，传入智能分辨率配置和全局视频解析大小限制
+                const data = await getDownloadUrl(url, this.biliSessData, qn, duration, this.biliSmartResolution, this.videoParseSizeLimit, this.videoCodec, this.biliDefaultCDN, this.biliMinResolution);
 
-                // 处理智能分辨率超限跳过的情况
+                // 处理视频大小超限跳过的情况
                 if (data.skipReason) {
                     logger.warn(`[R插件][BILI下载] ${data.skipReason}`);
-                    this.replyParseFailed(e, data.skipReason);
+                    await replyWithRetry(e, Bot, `${DIVIDING_LINE.replace('{}', '限制说明')}\n${data.skipReason}`);
                     return false;
                 }
 
@@ -2526,11 +2505,8 @@ export class tools extends plugin {
                     task.push(downloadImg(item.url, downloadPath, "", true));
                 } else if (item.type === "video") {
                     // 视频
-                    await this.downloadVideo(resp.includes.media[0].variants[0].url, true, null, this.videoDownloadConcurrency, 'twitter.mp4').then(
-                        videoPath => {
-                            e.reply(segment.video(videoPath));
-                        },
-                    );
+                    const videoPath = await this.downloadVideo(resp.includes.media[0].variants[0].url, true, null, this.videoDownloadConcurrency, 'twitter.mp4');
+                    await this.sendVideoToUpload(e, videoPath);
                 }
             }
             // 如果没有图片直接返回走
@@ -2675,7 +2651,7 @@ export class tools extends plugin {
                 for (const video of videosWithUrl) {
                     try {
                         const videoPath = await this.downloadVideo(video.url, !isOversea, null, this.videoDownloadConcurrency, 'twitter.mp4');
-                        await e.reply(segment.video(videoPath));
+                        await this.sendVideoToUpload(e, videoPath);
                     } catch (err) {
                         logger.error(`[R插件][X] 视频下载失败: ${err.message}`);
                         this.replyParseFailed(e, "X 视频下载失败");
@@ -2800,7 +2776,7 @@ export class tools extends plugin {
             if (media.noteType === "video" && media.videoUrl) {
                 try {
                     const videoPath = await this.downloadVideo(media.videoUrl, !isOversea, null, this.videoDownloadConcurrency, 'instagram.mp4');
-                    await e.reply(segment.video(videoPath));
+                    await this.sendVideoToUpload(e, videoPath);
                 } catch (err) {
                     logger.error(`[R插件][Instagram] 视频下载失败: ${err.message}`);
                     this.replyParseFailed(e, "Instagram 视频下载失败");
@@ -3234,7 +3210,7 @@ export class tools extends plugin {
                 // 下载 && 发送
                 const { lowUrl } = res;
                 this.downloadVideo(lowUrl, false, null, this.videoDownloadConcurrency, 'bodian.mp4').then(videoPath => {
-                    e.reply(segment.video(videoPath));
+                    this.sendVideoToUpload(e, videoPath);
                 });
             });
         }
@@ -4354,7 +4330,6 @@ export class tools extends plugin {
             logger.info(`[R插件][全局解析控制] ${RESOLVE_CONTROLLER_NAME_ENUM.sy2b} 已拦截`);
             return false;
         }
-        const timeRange = ytbFormatTime(this.youtubeClipTime);
         const isOversea = await this.isOverseasServer();
         if (!isOversea && !(await testProxy(this.proxyAddr, this.proxyPort))) {
             this.replyParseFailed(e, "未检测到代理，无法解析 YouTube");
@@ -4412,7 +4387,7 @@ export class tools extends plugin {
                         ? [thumbnailSegment, `${this.identifyPrefix}识别：油管音乐\n视频标题：${rawTitle}`]
                         : `${this.identifyPrefix}识别：油管音乐\n视频标题：${rawTitle}`;
                     await replyWithRetry(e, Bot, musicMsg);
-                    await ytDlpHelper(path, url, isOversea, this.myProxy, this.videoDownloadConcurrency, 'youtube', true, graphics, timeRange, this.youtubeCookiePath, this.videoCodec);
+                    await ytDlpHelper(path, url, isOversea, this.myProxy, this.videoDownloadConcurrency, 'youtube', true, graphics, "", this.youtubeCookiePath, this.videoCodec);
                     const fullAudioPath = `${path}/${audioFilename}`;
                     const audioType = audioFilename.includes(".") ? audioFilename.split(".").pop() : "mp3";
                     await this.sendMusicFile(e, fullAudioPath, audioType);
@@ -4420,28 +4395,43 @@ export class tools extends plugin {
                 }
 
                 // 下面为视频逻辑
-                const Duration = convertToSeconds((await ytDlpGetDuration(url, isOversea, this.myProxy, this.youtubeCookiePath)).toString().replace(/\n/g, ''));
-
-                if (Duration > this.youtubeDuration) {
-                    // 超时限制
-                    const overLimitText = `${this.identifyPrefix}识别：油管，视频时长超限 \n视频标题：${rawTitle}\n⌚${DIVIDING_LINE.replace('{}', '限制说明').replace(/\n/g, '')}⌚\n视频时长：${(Duration / 60).toFixed(2).replace(/\.00$/, '')} 分钟\n大于管理员限定解析时长：${(this.youtubeDuration / 60).toFixed(2).replace(/\.00$/, '')} 分钟`;
-                    const overLimitMsg = thumbnailSegment ? [thumbnailSegment, overLimitText] : overLimitText;
-                    await replyWithRetry(e, Bot, overLimitMsg);
-                } else if (Duration > this.youtubeClipTime && timeRange != '00:00:00-00:00:00') {
-                    // 截取模式
-                    const clipText = `${this.identifyPrefix}识别：油管，视频截取中请耐心等待 \n视频标题：${rawTitle}\n✂️${DIVIDING_LINE.replace('{}', '截取说明').replace(/\n/g, '')}✂️\n视频时长：${(Duration / 60).toFixed(2).replace(/\.00$/, '')} 分钟\n大于管理员限定截取时长：${(this.youtubeClipTime / 60).toFixed(2).replace(/\.00$/, '')} 分钟\n将截取视频片段`;
-                    const clipMsg = thumbnailSegment ? [thumbnailSegment, clipText] : clipText;
-                    await replyWithRetry(e, Bot, clipMsg);
-                    await ytDlpHelper(path, url, isOversea, this.myProxy, this.videoDownloadConcurrency, 'youtube', true, graphics, timeRange, this.youtubeCookiePath, this.videoCodec);
-                    await this.sendVideoToUpload(e, `${path}/${videoFilename}`);
-                } else {
-                    // 正常下载
-                    const normalText = `${this.identifyPrefix}识别：油管，视频下载中请耐心等待 \n视频标题：${rawTitle}\n视频时长：${(Duration / 60).toFixed(2).replace(/\.00$/, '')} 分钟`;
-                    const normalMsg = thumbnailSegment ? [thumbnailSegment, normalText] : normalText;
-                    await replyWithRetry(e, Bot, normalMsg);
-                    await ytDlpHelper(path, url, isOversea, this.myProxy, this.videoDownloadConcurrency, 'youtube', true, graphics, timeRange, this.youtubeCookiePath, this.videoCodec);
-                    await this.sendVideoToUpload(e, `${path}/${videoFilename}`);
+                let shouldClip = false;
+                let clipTimeRange = "";
+                let duration = 0;
+                if (this.youtubeClipTime > 0) {
+                    try {
+                        duration = convertToSeconds((await ytDlpGetDuration(url, isOversea, this.myProxy, this.youtubeCookiePath)).toString().replace(/\n/g, ''));
+                        shouldClip = duration > this.youtubeClipTime;
+                    } catch (err) {
+                        logger.warn(`[R插件][油管] 获取视频时长失败，按完整视频下载: ${err.message}`);
+                    }
                 }
+                if (shouldClip) {
+                    clipTimeRange = ytbFormatTime(this.youtubeClipTime);
+                }
+
+                const messageText = shouldClip
+                    ? `${this.identifyPrefix}识别：油管，视频截取中请耐心等待 \n视频标题：${rawTitle}\n✂️${DIVIDING_LINE.replace('{}', '截取说明').replace(/\n/g, '')}✂️\n视频时长：${(duration / 60).toFixed(2).replace(/\.00$/, '')} 分钟\n大于管理员限定截取时长：${this.youtubeClipTime} 秒\n将截取视频片段`
+                    : `${this.identifyPrefix}识别：油管，视频解析中请耐心等待 \n视频标题：${rawTitle}`;
+                await replyWithRetry(e, Bot, thumbnailSegment ? [thumbnailSegment, messageText] : messageText);
+                try {
+                    // 截取模式不传 --max-filesize，避免按完整视频大小误判，下载后再检查截取文件
+                    await ytDlpHelper(path, url, isOversea, this.myProxy, this.videoDownloadConcurrency, 'youtube', true, graphics, clipTimeRange, this.youtubeCookiePath, this.videoCodec, shouldClip ? 0 : this.videoParseSizeLimit);
+                } catch (error) {
+                    if (error.code === "VIDEO_SIZE_LIMIT") {
+                        // 清理超限中止后残留的视频、分片和音频中间文件
+                        const filePrefix = `${videoFilename.split(".")[0]}.`;
+                        const files = await fs.promises.readdir(path).catch(() => []);
+                        for (const file of files) {
+                            if (file.startsWith(filePrefix)) await checkAndRemoveFile(`${path}/${file}`);
+                        }
+                        const limitText = `${this.identifyPrefix}识别：油管，视频大小超限 \n视频标题：${rawTitle}\n⌚${DIVIDING_LINE.replace('{}', '限制说明').replace(/\n/g, '')}⌚\n大于管理员设置的最大解析限制 ${this.videoParseSizeLimit}MB，已跳过解析`;
+                        await replyWithRetry(e, Bot, thumbnailSegment ? [thumbnailSegment, limitText] : limitText);
+                        return true;
+                    }
+                    throw error;
+                }
+                await this.sendVideoToUpload(e, `${path}/${videoFilename}`);
             } finally {
                 // 统一清理缩略图临时文件，确保异常时也不会残留
                 if (thumbnailLocalPath) await checkAndRemoveFile(thumbnailLocalPath);
@@ -6605,13 +6595,12 @@ export class tools extends plugin {
     }
 
     /**
-     * 发送转上传视频
-     * @param e              交互事件
-     * @param path           视频所在路径
-     * @param videoSizeLimit 发送转上传视频的大小限制，默认70MB
+     * 发送视频，超过上传限制时改为群文件，超过解析限制时跳过
+     * @param e    交互事件
+     * @param path 视频所在路径
      * @returns {Promise<boolean>} 是否成功发送或上传
      */
-    async sendVideoToUpload(e, path, videoSizeLimit = this.videoSizeLimit) {
+    async sendVideoToUpload(e, path) {
         try {
             // 判断文件是否存在
             if (!fs.existsSync(path)) {
@@ -6619,32 +6608,39 @@ export class tools extends plugin {
                 return false;
             }
             const stats = fs.statSync(path);
-            const videoSize = Math.floor(stats.size / (1024 * 1024));
-            // 正常发送视频
-            if (videoSize > videoSizeLimit) {
-                e.reply(`当前视频大小：${videoSize}MB，\n大于设置的最大限制：${videoSizeLimit}MB，\n改为${e.isPrivate ? '发送文件' : '上传群文件'}`);
+            const videoSize = stats.size / (1024 * 1024);
+            // 超过解析大小限制时跳过解析
+            if (videoSize > this.videoParseSizeLimit) {
+                await replyWithRetry(e, Bot, `${DIVIDING_LINE.replace('{}', '限制说明')}\n当前视频大小：${videoSize.toFixed(1)}MB，\n大于管理员设置的最大解析限制 ${this.videoParseSizeLimit}MB，已跳过解析`);
+                await checkAndRemoveFile(path);
+                const retryPath = path.replace(/(\.\w+)$/, '_retry$1');
+                await checkAndRemoveFile(retryPath);
+                return false;
+            }
+            // 超过上传大小限制时改为群文件
+            if (videoSize > this.videoSizeLimit) {
+                await e.reply(`当前视频大小：${Math.floor(videoSize)}MB，\n大于设置的最大限制：${this.videoSizeLimit}MB，\n改为${e.isPrivate ? '发送文件' : '上传群文件'}`);
                 await this.uploadGroupFile(e, path); // uploadGroupFile 内部会处理删除
                 return true;
+            }
+            // 使用 replyWithRetry 包装视频发送，自动处理重发
+            const result = await replyWithRetry(e, Bot, segment.video(path));
+            // 发送成功后删除原文件
+            if (result && result.message_id) {
+                await checkAndRemoveFile(path);
+                // 同时清理可能生成的 retry 文件
+                const retryPath = path.replace(/(\.\w+)$/, '_retry$1');
+                await checkAndRemoveFile(retryPath);
+                return true;
             } else {
-                // 使用 replyWithRetry 包装视频发送，自动处理重发
-                const result = await replyWithRetry(e, Bot, segment.video(path));
-                // 发送成功后删除原文件
-                if (result && result.message_id) {
-                    await checkAndRemoveFile(path);
-                    // 同时清理可能生成的 retry 文件
-                    const retryPath = path.replace(/(\.\w+)$/, '_retry$1');
-                    await checkAndRemoveFile(retryPath);
-                    return true;
-                } else {
-                    // 重发也失败了，清理文件
-                    await checkAndRemoveFile(path);
-                    const retryPath = path.replace(/(\.\w+)$/, '_retry$1');
-                    await checkAndRemoveFile(retryPath);
-                    return false;
-                }
+                // 重发也失败了，清理文件
+                await checkAndRemoveFile(path);
+                const retryPath = path.replace(/(\.\w+)$/, '_retry$1');
+                await checkAndRemoveFile(retryPath);
+                return false;
             }
         } catch (err) {
-            logger.error(`[R插件][发送视频判断是否需要上传] 发生错误:\n ${err}`);
+            logger.error(`[R插件][发送视频] 发生错误:\n ${err}`);
             // 如果发送失败，也尝试删除，避免残留
             await checkAndRemoveFile(path);
             const retryPath = path.replace(/(\.\w+)$/, '_retry$1');

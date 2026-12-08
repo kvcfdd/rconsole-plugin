@@ -113,13 +113,14 @@ export function ytDlpGetThumbnailUrl(url, isOversea, proxy, cookiePath = "") {
  * @param proxy      代理地址
  * @param merge      是否合并输出为 mp4 格式 (仅适用于视频合并需求)
  * @param graphics   YouTube画质参数
- * @param timeRange  截取时间段
+ * @param timeRange  截取时间段，为空时下载完整视频
  * @param maxThreads 最大并发
  * @param outputFilename 输出文件名 (不含扩展名)
  * @param cookiePath Cookie所在位置
  * @param preferredCodec 用户选择的编码：auto, av1, hevc, avc
+ * @param maxFileSizeMB 视频解析大小限制，单位MB，0表示不限制
  */
-export async function ytDlpHelper(path, url, isOversea, proxy, maxThreads, outputFilename, merge = false, graphics, timeRange, cookiePath = "", preferredCodec = "auto") {
+export async function ytDlpHelper(path, url, isOversea, proxy, maxThreads, outputFilename, merge = false, graphics, timeRange, cookiePath = "", preferredCodec = "auto", maxFileSizeMB = 0) {
     return new Promise((resolve, reject) => {
         let command = "";
         // 构造 cookie 参数
@@ -157,7 +158,9 @@ export async function ytDlpHelper(path, url, isOversea, proxy, maxThreads, outpu
             let formatSelector = "";
             if (url.includes("youtu")) {
                 // graphics 包含画质限制如 [height<=720]
-                formatSelector = `--download-sections "*${timeRange}" -f "bv*${graphics}+ba/b${graphics}" ${codecSort} --merge-output-format mp4`;
+                const maxFilesizeParam = maxFileSizeMB > 0 ? `--max-filesize ${maxFileSizeMB}M` : "";
+                const sectionParam = timeRange ? `--download-sections "*${timeRange}"` : "";
+                formatSelector = `${sectionParam} -f "bv*${graphics}+ba/b${graphics}" ${maxFilesizeParam} ${codecSort} --merge-output-format mp4`;
             }
 
             command = `yt-dlp -N ${maxThreads} ${formatSelector} --concurrent-fragments ${maxThreads} ${cookieParam} ${constructProxyParam(isOversea, proxy)} -P "${path}" -o "${finalOutputFilename}.%(ext)s" "${url}"`;
@@ -165,7 +168,14 @@ export async function ytDlpHelper(path, url, isOversea, proxy, maxThreads, outpu
 
         logger.info(`[R插件][yt-dlp审计] ${command}`);
 
-        exec(command, (error, stdout) => {
+        exec(command, (error, stdout, stderr) => {
+            // yt-dlp 的 --max-filesize 中止提示输出到 stdout 且退出码为 0，需要合并两个输出流判断
+            if (/max-filesize/i.test(`${stdout || ""}\n${stderr || ""}`)) {
+                const sizeError = new Error("视频大小超过限制");
+                sizeError.code = "VIDEO_SIZE_LIMIT";
+                reject(sizeError);
+                return;
+            }
             if (error) {
                 logger.error(`[R插件][yt-dlp审计] 执行命令时出错: ${error}`);
                 reject(error);

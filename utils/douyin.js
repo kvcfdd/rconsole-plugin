@@ -285,15 +285,6 @@ function getAwemeCoverUrl(aweme = {}) {
         || "";
 }
 
-function normalizeDurationSeconds(duration = 0) {
-    const durationNumber = Number(duration) || 0;
-    if (durationNumber <= 0) {
-        return 0;
-    }
-
-    return durationNumber > 1000 ? Math.trunc(durationNumber / 1000) : Math.trunc(durationNumber);
-}
-
 function parseContentSize(headers = {}) {
     const contentRange = headers["content-range"] || headers["Content-Range"] || "";
     const contentRangeMatch = String(contentRange).match(/\/(\d+)$/);
@@ -350,11 +341,37 @@ async function probeDouyinVideoQualities(videoId, preferCompressed = false) {
                 available.push(result);
             }
         } catch (error) {
-            logger.debug?.(`[R插件][抖音SSR兜底] 画质探测失败 ${ratio}: ${error.message}`);
+            logger.debug?.(`[R插件][抖音画质探测] 画质探测失败 ${ratio}: ${error.message}`);
         }
     }
 
     return available;
+}
+
+/**
+ * 探测抖音可用画质并按大小限制选择最高画质
+ * @param videoId 视频播放 uri
+ * @param options
+ * @returns {Promise<{ratio: string, size: number, playUrl: string, finalUrl: string, overLimit?: boolean}|null>}
+ */
+export async function resolveDouyinSmartVideoQuality(videoId, options = {}) {
+    const { preferCompressed = false, maxSizeMB = 0 } = options;
+    const qualities = await probeDouyinVideoQualities(videoId, preferCompressed);
+    if (qualities.length === 0) {
+        return null;
+    }
+    if (!(maxSizeMB > 0)) {
+        return qualities[0];
+    }
+    const maxSize = maxSizeMB * 1024 * 1024;
+    const matched = qualities.find(item => item.size <= maxSize);
+    if (matched) {
+        logger.info(`[R插件][抖音画质] 智能分辨率选择: ${matched.ratio}, 约${Math.round(matched.size / (1024 * 1024))}MB`);
+        return matched;
+    }
+    const lowest = qualities[qualities.length - 1];
+    logger.warn(`[R插件][抖音画质] 最低画质${lowest.ratio}约${Math.round(lowest.size / (1024 * 1024))}MB仍超过限制${maxSizeMB}MB`);
+    return { ...lowest, overLimit: true };
 }
 
 export async function registerAnonymousDouyinTtwid() {
@@ -375,7 +392,7 @@ export async function registerAnonymousDouyinTtwid() {
 }
 
 export async function resolveDouyinVideoBySsr(url, options = {}) {
-    const { initialTtwid = "", preferCompressed = false } = options;
+    const { initialTtwid = "", preferCompressed = false, maxSizeMB = 0 } = options;
     const canonicalUrls = buildDouyinCanonicalCandidates(url);
     const awemeId = extractDouyinIdFromUrl(url) || extractDouyinIdFromUrl(canonicalUrls[0] || "");
 
@@ -393,7 +410,6 @@ export async function resolveDouyinVideoBySsr(url, options = {}) {
         author: aweme.author || {},
         authorNickname: aweme.author?.nickname || "抖音用户",
         desc: aweme.desc || "",
-        durationSeconds: normalizeDurationSeconds(aweme.video?.duration || aweme.duration),
         coverUrl: getAwemeCoverUrl(aweme),
         canonicalUrl,
         ttwid,
@@ -408,8 +424,7 @@ export async function resolveDouyinVideoBySsr(url, options = {}) {
         throw new Error("SSR 页面中未找到视频播放信息");
     }
 
-    const qualities = await probeDouyinVideoQualities(aweme.video.play_addr.uri, preferCompressed);
-    const selectedQuality = qualities[0];
+    const selectedQuality = await resolveDouyinSmartVideoQuality(aweme.video.play_addr.uri, { preferCompressed, maxSizeMB });
     if (!selectedQuality?.playUrl) {
         throw new Error("未探测到可用抖音视频播放地址");
     }
@@ -419,6 +434,8 @@ export async function resolveDouyinVideoBySsr(url, options = {}) {
         videoId: aweme.video.play_addr.uri,
         videoUrl: selectedQuality.playUrl,
         selectedRatio: selectedQuality.ratio,
+        selectedSize: selectedQuality.size,
+        overLimit: Boolean(selectedQuality.overLimit),
     };
 }
 
