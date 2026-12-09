@@ -66,10 +66,10 @@ export const REDIS_YUNZAI_DOUYIN_EMOJI_CACHE = "Yz:rconsole:tools:douyin:emoji-c
 export const TWITTER_BEARER_TOKEN = "";
 
 /**
- * 哔哩哔哩简介默认长度限制
+ * 简介默认长度限制
  * @type {number}
  */
-export const BILI_DEFAULT_INTRO_LEN_LIMIT = 50;
+export const INTRO_DEFAULT_LEN_LIMIT = 50;
 
 /**
  * 小红书描述默认长度限制

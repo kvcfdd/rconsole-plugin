@@ -42,8 +42,8 @@ import puppeteer from "../../../lib/puppeteer/puppeteer.js";
 import { replyWithRetry } from "../utils/retry.js";
 import {
     BILI_CDN_SELECT_LIST,
-    BILI_DEFAULT_INTRO_LEN_LIMIT,
     BILI_RESOLUTION_LIST,
+    INTRO_DEFAULT_LEN_LIMIT,
     XHS_DESC_LEN_LIMIT,
     COMMON_USER_AGENT,
     DIVIDING_LINE,
@@ -472,6 +472,14 @@ export class tools extends plugin {
         return getBiliPluginSessData() || config.getConfig("tools").biliSessData || "";
     }
 
+    /**
+     * 简介长度限制，实时读取配置，0 和 -1 表示不限制
+     * @returns {number}
+     */
+    get introLenLimit() {
+        return config.getConfig("tools").introLenLimit ?? INTRO_DEFAULT_LEN_LIMIT;
+    }
+
     // 抖音解析
     async douyin(e) {
         // 切面判断是否需要解析
@@ -558,7 +566,7 @@ export class tools extends plugin {
                     return true;
                 }
 
-                const desc = String(item.desc || "").trim();
+                const desc = truncateString(String(item.desc || "").trim(), this.introLenLimit);
                 const authorNickname = item.author?.nickname || "未知作者";
                 // 封面
                 const dyCover = item.video?.cover?.url_list?.[0] || item.images?.[0]?.url_list?.[0];
@@ -836,7 +844,7 @@ export class tools extends plugin {
 
             if (hasVideo) {
                 // 如果有 按照动图处理
-                const desc = String(item.desc || "").trim();
+                const desc = truncateString(String(item.desc || "").trim(), this.introLenLimit);
                 const authorNickname = item.author?.nickname || "未知作者";
                 // 封面
                 const dyCover = item.video?.cover?.url_list?.[0] || item.images?.[0]?.url_list?.[0];
@@ -851,7 +859,7 @@ export class tools extends plugin {
                 await this.processDouyinImageAlbum(e, item, douUrl, headers, douId);
             } else {
                 // 普通图片
-                const desc = String(item.desc || "").trim();
+                const desc = truncateString(String(item.desc || "").trim(), this.introLenLimit);
                 const authorNickname = item.author?.nickname || "未知作者";
                 e.reply(`${this.identifyPrefix}识别：${isStory ? "抖音日常" : "抖音"}，作者：${authorNickname}${desc ? `\n📝 简介：${desc}` : ""}`);
 
@@ -904,7 +912,7 @@ export class tools extends plugin {
                 : (body ? [{ type: "text", content: body }] : []);
             const dyCover = article.coverUrl || "";
             const articleUrl = douUrl || `https://www.douyin.com/note/${itemId}`;
-            const dySendContent = `${this.identifyPrefix}识别：抖音长图文，作者：${article.authorNickname}${desc ? `\n📝 简介：${desc}` : ""}`;
+            const dySendContent = `${this.identifyPrefix}识别：抖音长图文，作者：${article.authorNickname}${desc ? `\n📝 简介：${truncateString(desc, this.introLenLimit)}` : ""}`;
 
             const combinedMessage = [];
             let imageCount = 0;
@@ -1113,7 +1121,7 @@ export class tools extends plugin {
         } = options;
 
         const cleanDesc = String(desc || "").trim();
-        const dySendContent = `${this.identifyPrefix}识别：${label}，${authorNickname}${cleanDesc ? `\n📝 简介：${cleanDesc}` : ""}`;
+        const dySendContent = `${this.identifyPrefix}识别：${label}，${authorNickname}${cleanDesc ? `\n📝 简介：${truncateString(cleanDesc, this.introLenLimit)}` : ""}`;
         if (skipReason) {
             const skipContent = `${dySendContent}\n${DIVIDING_LINE.replace('{}', '限制说明')}\n${skipReason}`;
             if (this.douyinDisplayCover && coverUrl) {
@@ -1153,7 +1161,7 @@ export class tools extends plugin {
         const hasVideo = item.images?.some(img => img.video?.play_addr_h264?.uri || img.video?.play_addr?.uri);
 
         if (hasVideo) {
-            const desc = item.desc || "无简介";
+            const desc = truncateString(String(item.desc || ""), this.introLenLimit) || "无简介";
             const authorNickname = item.author?.nickname || "未知作者";
             const dyCover = item.video?.cover?.url_list?.[0] || item.images?.[0]?.url_list?.[0];
             const dySendContent = `${this.identifyPrefix}识别：抖音动图，作者：${authorNickname}\n📝 简介：${desc}`;
@@ -1167,7 +1175,7 @@ export class tools extends plugin {
             return;
         }
 
-        e.reply(`${this.identifyPrefix}识别：抖音, ${item.desc}`);
+        e.reply(`${this.identifyPrefix}识别：抖音, ${truncateString(String(item.desc || ""), this.introLenLimit)}`);
 
         const imageUrls = (item.images || []).map(i => i.url_list[0]).filter(Boolean);
         if (imageUrls.length === 0) {
@@ -1808,7 +1816,7 @@ export class tools extends plugin {
                 segment.image(user_cover),
                 segment.image(keyframe),
                 [`${this.identifyPrefix}识别：哔哩哔哩直播，${title}`,
-                `${description ? `📝 简述：${description.replace(`&lt;p&gt;`, '').replace(`&lt;/p&gt;`, '')}` : ''}`,
+                `${description ? `📝 简述：${truncateString(description.replace(`&lt;p&gt;`, '').replace(`&lt;/p&gt;`, ''), this.introLenLimit)}` : ''}`,
                 `${tags ? `🔖 标签：${tags}` : ''}`,
                 `📍 分区：${parent_area_name ? `${parent_area_name}` : ''}${area_name ? `-${area_name}` : ''}`,
                 `${live_time ? `⏰ 直播时间：${live_time}` : ''}`,
@@ -1995,7 +2003,7 @@ export class tools extends plugin {
         if (this.biliDisplayIntro) {
             // 过滤简介中的一些链接
             const filteredDesc = await filterBiliDescLink(desc);
-            combineContent += `\n📝 简介：${truncateString(filteredDesc, this.toolsConfig.biliIntroLenLimit || BILI_DEFAULT_INTRO_LEN_LIMIT)}`;
+            combineContent += `\n📝 简介：${truncateString(filteredDesc, this.introLenLimit)}`;
         }
         // 是否显示在线人数
         if (this.biliDisplayOnline) {
@@ -5170,6 +5178,7 @@ export class tools extends plugin {
         const { title, content } = top;
         let sendContent = `${this.identifyPrefix}识别：贴吧，${title}`;
         let extractImages = [];
+        const introLenLimit = this.introLenLimit;
         // 如果内容中有图片、文本或视频，它会将它们添加到 sendContent 消息中
         if (content && content.length > 0) {
             sendContent = [sendContent];
@@ -5180,7 +5189,7 @@ export class tools extends plugin {
                 if (cdn_src) extractImages.push(segment.image(cdn_src));
 
                 // 处理文本
-                if (text) sendContent.push(`\n\n📝 简介：${text}`);
+                if (text) sendContent.push(`\n\n📝 简介：${truncateString(text, introLenLimit)}`);
 
                 // 处理视频
                 if (link) {
@@ -5312,7 +5321,7 @@ export class tools extends plugin {
                     textMessages.push(`📝标题：${link.title}`);
                 }
                 if (link.description) {
-                    textMessages.push(`📄简介：${link.description}`);
+                    textMessages.push(`📄简介：${truncateString(link.description, this.introLenLimit)}`);
                 }
                 let tagsToDisplay = '';
                 if (link.hashtags && link.hashtags.length > 0) {
@@ -6047,9 +6056,7 @@ export class tools extends plugin {
             // 拼装文字信息
             const textLines = [`${this.identifyPrefix}识别：视频号，${result.author || '未知作者'}`];
             if (result.desc) {
-                // 限制描述长度，避免过长
-                const desc = result.desc.length > 200 ? result.desc.slice(0, 200) + '...' : result.desc;
-                textLines.push(`📝 简介：${desc}`);
+                textLines.push(`📝 简介：${truncateString(result.desc, this.introLenLimit)}`);
             }
             // 互动数据
             // 注意：视频号接口 likeCountFmt 实为"点赞(红心)"数，favCountFmt 实为"喜欢/收藏"数，
